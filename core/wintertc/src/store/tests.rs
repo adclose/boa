@@ -1,5 +1,4 @@
 use super::*;
-use super::{JsValueStore, ValueStoreInner};
 use boa_engine::Source;
 use boa_engine::context::HostHooks;
 use boa_engine::error::{EngineError, RuntimeLimitError};
