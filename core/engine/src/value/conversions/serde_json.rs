@@ -123,6 +123,18 @@ impl JsValue {
         context: &mut Context,
         seen_objects: &mut HashSet<JsObject>,
     ) -> JsResult<Option<Value>> {
+        if self.is_object() {
+            context.recurse(|context| self.to_json_variant(context, seen_objects))
+        } else {
+            self.to_json_variant(context, seen_objects)
+        }
+    }
+
+    fn to_json_variant(
+        &self,
+        context: &mut Context,
+        seen_objects: &mut HashSet<JsObject>,
+    ) -> JsResult<Option<Value>> {
         match self.variant() {
             JsVariant::Null => Ok(Some(Value::Null)),
             JsVariant::Undefined => Ok(None),
@@ -214,6 +226,23 @@ mod tests {
     use crate::{
         Context, JsObject, JsValue, TestAction, js_string, object::JsArray, run_test_actions,
     };
+
+    #[test]
+    fn to_json_deep_nesting_reaches_the_recursion_limit() {
+        let context = &mut Context::default();
+        let value = context
+            .eval(boa_parser::Source::from_bytes(
+                "let v = {}; for (let i = 0; i < 100_000; i++) v = { v }; v",
+            ))
+            .unwrap();
+        let err = value.to_json(context).unwrap_err();
+        assert!(matches!(
+            err.as_engine(),
+            Some(crate::error::EngineError::RuntimeLimit(
+                crate::error::RuntimeLimitError::Recursion
+            ))
+        ));
+    }
 
     #[test]
     fn json_conversions() {

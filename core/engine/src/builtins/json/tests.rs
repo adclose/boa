@@ -548,3 +548,16 @@ fn json_stringify_huge_array_hits_allocation_limit() {
         crate::error::RuntimeLimitError::Allocation,
     )]);
 }
+
+#[test]
+fn json_parse_deep_nesting() {
+    run_test_actions([
+        TestAction::run("const deep = '['.repeat(200_000) + ']'.repeat(200_000)"),
+        TestAction::assert("JSON.parse(deep) instanceof Array"),
+        // The reviver visits the values recursively, so it is subject to the recursion limit.
+        TestAction::assert_runtime_limit_error(
+            "JSON.parse(deep, (k, v) => v)",
+            crate::error::RuntimeLimitError::Recursion,
+        ),
+    ]);
+}

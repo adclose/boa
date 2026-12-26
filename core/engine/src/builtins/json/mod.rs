@@ -68,6 +68,28 @@ enum JsonNode {
     Object(Vec<(String, JsonNode)>),
 }
 
+impl JsonNode {
+    /// Moves the direct children of this node into `nodes`.
+    fn take_children(&mut self, nodes: &mut Vec<Self>) {
+        match self {
+            Self::Primitive(_) => {}
+            Self::Array(children) => nodes.append(children),
+            Self::Object(entries) => nodes.extend(entries.drain(..).map(|(_, node)| node)),
+        }
+    }
+}
+
+// The depth of the tree is controlled by the script, so it can't be dropped recursively.
+impl Drop for JsonNode {
+    fn drop(&mut self) {
+        let mut nodes = Vec::new();
+        self.take_children(&mut nodes);
+        while let Some(mut node) = nodes.pop() {
+            node.take_children(&mut nodes);
+        }
+    }
+}
+
 /// JavaScript `JSON` global object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Json;

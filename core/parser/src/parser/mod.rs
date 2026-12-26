@@ -163,6 +163,7 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         scope: &Scope,
         interner: &mut Interner,
     ) -> ParseResult<ScriptParseOutput> {
+        self.cursor.reset_stack_guard();
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
         let (mut ast, source) = ScriptParser::new(false).parse(&mut self.cursor, interner)?;
         if let Err(reason) = ast.analyze_scope(scope, interner) {
@@ -206,6 +207,7 @@ impl<'a, R: ReadChar> Parser<'a, R> {
     where
         R: ReadChar,
     {
+        self.cursor.reset_stack_guard();
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
         let (mut module, source) = ModuleParser.parse(&mut self.cursor, interner)?;
         if let Err(reason) = module.analyze_scope(scope, interner) {
@@ -228,6 +230,7 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         direct: bool,
         interner: &mut Interner,
     ) -> ParseResult<ScriptParseOutput> {
+        self.cursor.reset_stack_guard();
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
         ScriptParser::new(direct).parse(&mut self.cursor, interner)
     }
@@ -245,6 +248,7 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         allow_yield: bool,
         allow_await: bool,
     ) -> ParseResult<FunctionBody> {
+        self.cursor.reset_stack_guard();
         let mut parser = FunctionStatementList::new(allow_yield, allow_await, "function body");
         parser.parse_full_input(true);
         parser.parse(&mut self.cursor, interner)
@@ -263,6 +267,7 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         allow_yield: bool,
         allow_await: bool,
     ) -> ParseResult<FormalParameterList> {
+        self.cursor.reset_stack_guard();
         FormalParameters::new(allow_yield, allow_await).parse(&mut self.cursor, interner)
     }
 }
@@ -282,6 +287,20 @@ impl<R> Parser<'_, R> {
         R: ReadChar,
     {
         self.cursor.set_json_parse(true);
+    }
+
+    /// Set the maximum amount of native stack that the parser can use, in bytes.
+    ///
+    /// Source code that is nested too deeply to be parsed within the limit is a syntax error, instead
+    /// of a stack overflow that aborts the process. The limit must be well below the stack size of
+    /// the current thread, since it only includes the stack used by the parser itself.
+    ///
+    /// The default is 1 `MiB`, or 4 `MiB` if debug assertions are enabled.
+    pub fn set_stack_limit(&mut self, limit: usize)
+    where
+        R: ReadChar,
+    {
+        self.cursor.set_stack_limit(limit);
     }
 
     /// Set the unique identifier for the parser.

@@ -17,7 +17,7 @@ use crate::{
     },
     source::ReadChar,
 };
-use boa_ast::{Punctuator, expression::operator::Conditional};
+use boa_ast::{Expression, Punctuator, expression::operator::Conditional};
 use boa_interner::Interner;
 
 /// Conditional expression parsing.
@@ -53,6 +53,28 @@ impl ConditionalExpression {
             allow_await: allow_await.into(),
         }
     }
+
+    /// Parses the clauses that follow the condition.
+    ///
+    /// This is separate from `parse` to keep the stack frame of `parse` small, since every nested
+    /// expression goes through it.
+    #[inline(never)]
+    fn parse_clauses<R: ReadChar>(
+        self,
+        condition: Expression,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<Conditional> {
+        cursor.advance(interner);
+        let then_clause = AssignmentExpression::new(true, self.allow_yield, self.allow_await)
+            .parse(cursor, interner)?;
+        cursor.expect(Punctuator::Colon, "conditional expression", interner)?;
+
+        let else_clause =
+            AssignmentExpression::new(self.allow_in, self.allow_yield, self.allow_await)
+                .parse(cursor, interner)?;
+        Ok(Conditional::new(condition, then_clause, else_clause))
+    }
 }
 
 impl<R> TokenParser<R> for ConditionalExpression
@@ -68,17 +90,9 @@ where
         if let Some(tok) = cursor.peek(0, interner)?
             && tok.kind() == &TokenKind::Punctuator(Punctuator::Question)
         {
-            let lhs = lhs.try_into_expression()?;
-
-            cursor.advance(interner);
-            let then_clause = AssignmentExpression::new(true, self.allow_yield, self.allow_await)
-                .parse(cursor, interner)?;
-            cursor.expect(Punctuator::Colon, "conditional expression", interner)?;
-
-            let else_clause =
-                AssignmentExpression::new(self.allow_in, self.allow_yield, self.allow_await)
-                    .parse(cursor, interner)?;
-            return Ok(Conditional::new(lhs, then_clause, else_clause).into());
+            return self
+                .parse_clauses(lhs.try_into_expression()?, cursor, interner)
+                .map(Into::into);
         }
 
         Ok(lhs)
