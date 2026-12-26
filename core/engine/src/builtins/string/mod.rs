@@ -743,6 +743,11 @@ impl String {
         }
         frame.loop_iteration_count = frame.loop_iteration_count.wrapping_add(n as u64);
 
+        // The cap is in bytes, and a code unit is at least one byte.
+        if string.len().saturating_mul(n) > context.runtime_limits().max_allocation() {
+            return Err(RuntimeLimitError::Allocation.into());
+        }
+
         // 6. Return the String value that is made from n copies of S appended together.
         let Some(repeated) = JsString::repeat(string.as_str(), n) else {
             return Err(JsNativeError::range()
@@ -1584,10 +1589,12 @@ impl String {
             if r == 0 { q } else { q + 1 }
         };
 
-        let mut truncated_string_filler = Vec::with_capacity(fill_len as usize);
+        let fill_len_usize =
+            usize::try_from(fill_len).map_err(|_| crate::error::RuntimeLimitError::Allocation)?;
+        let mut truncated_string_filler = context.try_vec_with_capacity(fill_len_usize)?;
         let filler_slice = filler.to_vec();
         for _ in 0..repetitions {
-            let remaining = fill_len as usize - truncated_string_filler.len();
+            let remaining = fill_len_usize - truncated_string_filler.len();
             if remaining >= filler_slice.len() {
                 truncated_string_filler.extend_from_slice(&filler_slice);
             } else {

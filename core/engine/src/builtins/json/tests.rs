@@ -540,3 +540,11 @@ fn json_parse_floats_from_utf16_and_long_input() {
         TestAction::assert_eq("JSON.parse('1e400')", f64::INFINITY),
     ]);
 }
+
+#[test]
+fn json_stringify_huge_array_hits_allocation_limit() {
+    run_test_actions([TestAction::assert_runtime_limit_error(
+        "JSON.stringify(new Array(0xFFFFFFFF))",
+        crate::error::RuntimeLimitError::Allocation,
+    )]);
+}

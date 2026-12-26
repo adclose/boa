@@ -329,7 +329,6 @@ fn computed_method_key_functions_resolve_bindings() {
     ]);
 }
 
-
 #[test]
 fn super_in_class_fields_and_private_accessors() {
     run_test_actions([
