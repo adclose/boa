@@ -1,5 +1,6 @@
 //! Cursor implementation for the parser.
 mod buffered_lexer;
+mod chain;
 mod stack_guard;
 
 use crate::{
@@ -8,9 +9,10 @@ use crate::{
     parser::{OrAbrupt, ParseResult},
     source::ReadChar,
 };
-use boa_ast::{LinearPosition, PositionGroup, Punctuator, Spanned};
+use boa_ast::{LinearPosition, Position, PositionGroup, Punctuator, Spanned};
 use boa_interner::Interner;
 use buffered_lexer::BufferedLexer;
+pub(super) use chain::Chain;
 use stack_guard::StackGuard;
 
 /// The result of a peek for a semicolon.
@@ -42,6 +44,9 @@ pub(super) struct Cursor<R> {
 
     /// Limits the native stack used by nested productions.
     stack_guard: StackGuard,
+
+    /// How deep the chains parsed since the start of the current [`Chain`] nest.
+    chain_depth: usize,
 }
 
 impl<R> Cursor<R>
@@ -57,6 +62,7 @@ where
             identifier: 0,
             tagged_templates_count: 0,
             stack_guard: StackGuard::new(),
+            chain_depth: 0,
         }
     }
 
@@ -172,6 +178,36 @@ where
             return Err(Error::general("source code is nested too deeply", position));
         }
         Ok(())
+    }
+
+    /// Starts a [`Chain`], before parsing its first operand.
+    pub(super) fn start_chain(&mut self) -> Chain {
+        Chain::new(std::mem::take(&mut self.chain_depth))
+    }
+
+    /// Continues a chain that the caller started, whose operands so far are already parsed.
+    pub(super) const fn continue_chain(&self) -> Chain {
+        Chain::new(self.chain_depth)
+    }
+
+    /// Adds a link to a chain, after parsing the operands of the link.
+    pub(super) fn add_link(
+        &mut self,
+        chain: &mut Chain,
+        interner: &mut Interner,
+    ) -> ParseResult<()> {
+        if chain.add_link(std::mem::take(&mut self.chain_depth)) {
+            return Ok(());
+        }
+        let position = self
+            .peek(0, interner)?
+            .map_or(Position::new(1, 1), |token| token.span().start());
+        Err(Error::general("expression is too long", position))
+    }
+
+    /// Ends a chain, after parsing its last operand.
+    pub(super) fn end_chain(&mut self, chain: Chain) {
+        self.chain_depth = chain.end(self.chain_depth);
     }
 
     /// Returns if the cursor is currently used in `JSON.parse`.

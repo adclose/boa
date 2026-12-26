@@ -118,6 +118,7 @@ where
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         let mut lhs = self.call;
+        let mut chain = cursor.continue_chain();
 
         while let Some(token) = cursor.peek(0, interner)?.cloned() {
             let lhs_span_start = lhs.span().start();
@@ -192,8 +193,10 @@ where
                 }
                 _ => break,
             }
+            cursor.add_link(&mut chain, interner)?;
         }
 
+        cursor.end_chain(chain);
         Ok(lhs)
     }
 }
