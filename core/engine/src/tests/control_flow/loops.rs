@@ -922,3 +922,74 @@ fn for_in_continue_label() {
         js_str!("00"),
     )]);
 }
+
+#[test]
+fn labelled_break_closes_the_iterators_of_inner_loops() {
+    run_test_actions([
+        TestAction::run_harness(),
+        TestAction::run(indoc! {r#"
+            let closed = [];
+            function iter(name) {
+                let i = 0;
+                return {
+                    [Symbol.iterator]() { return this; },
+                    next() { return { value: name + i++, done: i > 3 }; },
+                    return() { closed.push(name); return {}; },
+                };
+            }
+            function run(f) {
+                closed = [];
+                return [f(), closed.join()].join(" | ");
+            }
+        "#}),
+        TestAction::assert_eq(
+            indoc! {r#"
+                run(() => {
+                    let log = [];
+                    for (const a of iter("a")) {
+                        L: switch (1) { case 1: for (const b of iter("b")) { break L; } }
+                        log.push(a);
+                    }
+                    return log;
+                })
+            "#},
+            js_str!("a0,a1,a2 | b,b,b"),
+        ),
+        TestAction::assert_eq(
+            indoc! {r#"
+                run(() => {
+                    let log = [];
+                    for (const a of iter("a")) {
+                        L: { for (const b of iter("b")) { for (const c of iter("c")) { break L; } } }
+                        log.push(a);
+                    }
+                    return log;
+                })
+            "#},
+            js_str!("a0,a1,a2 | c,b,c,b,c,b"),
+        ),
+        // To a loop with one and with several labels.
+        TestAction::assert_eq(
+            r#"run(() => { L: for (const a of iter("a")) { for (const b of iter("b")) { break L; } } })"#,
+            js_str!(" | b,a"),
+        ),
+        TestAction::assert_eq(
+            r#"run(() => { K: L: for (const a of iter("a")) { for (const b of iter("b")) { break K; } } })"#,
+            js_str!(" | b,a"),
+        ),
+        // Through `finally`, which runs before the iterator is closed.
+        TestAction::assert_eq(
+            indoc! {r#"
+                run(() => {
+                    L: { for (const b of iter("b")) { try { break L; } finally { closed.push("f"); } } }
+                    M: { try { for (const c of iter("c")) { break M; } } finally { closed.push("g"); } }
+                })
+            "#},
+            js_str!(" | f,b,c,g"),
+        ),
+        TestAction::assert_eq(
+            r#"run(() => { let n = ""; for (const a of iter("a")) { L: { for (const k in { x: 1, y: 2 }) { break L; } } n += a; } return n; })"#,
+            js_str!("a0a1a2 | "),
+        ),
+    ]);
+}
