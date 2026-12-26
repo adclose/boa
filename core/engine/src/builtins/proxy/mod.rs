@@ -26,7 +26,7 @@ use crate::{
         JsData, JsFunction, JsObject, JsPrototype,
         internal_methods::{
             CallValue, InternalMethodPropertyContext, InternalObjectMethods,
-            ORDINARY_INTERNAL_METHODS, is_compatible_property_descriptor,
+            ORDINARY_INTERNAL_METHODS, is_compatible_property_descriptor, nested,
         },
         shape::slot::SlotAttributes,
     },
@@ -46,19 +46,51 @@ pub struct Proxy {
 
 impl JsData for Proxy {
     fn internal_methods(&self) -> &'static InternalObjectMethods {
+        // Proxies can wrap each other, or be part of their own prototype chain, so any of these
+        // methods can recurse without end.
         static BASIC: InternalObjectMethods = InternalObjectMethods {
-            __get_prototype_of__: proxy_exotic_get_prototype_of,
-            __set_prototype_of__: proxy_exotic_set_prototype_of,
-            __is_extensible__: proxy_exotic_is_extensible,
-            __prevent_extensions__: proxy_exotic_prevent_extensions,
-            __get_own_property__: proxy_exotic_get_own_property,
-            __define_own_property__: proxy_exotic_define_own_property,
-            __has_property__: proxy_exotic_has_property,
-            __try_get__: proxy_exotic_try_get,
-            __get__: proxy_exotic_get,
-            __set__: proxy_exotic_set,
-            __delete__: proxy_exotic_delete,
-            __own_property_keys__: proxy_exotic_own_property_keys,
+            __get_prototype_of__: |obj, context| {
+                nested!(context, proxy_exotic_get_prototype_of(obj, context))
+            },
+            __set_prototype_of__: |obj, val, context| {
+                nested!(context, proxy_exotic_set_prototype_of(obj, val, context))
+            },
+            __is_extensible__: |obj, context| {
+                nested!(context, proxy_exotic_is_extensible(obj, context))
+            },
+            __prevent_extensions__: |obj, context| {
+                nested!(context, proxy_exotic_prevent_extensions(obj, context))
+            },
+            __get_own_property__: |obj, key, context| {
+                nested!(context, proxy_exotic_get_own_property(obj, key, context))
+            },
+            __define_own_property__: |obj, key, desc, context| {
+                nested!(
+                    context,
+                    proxy_exotic_define_own_property(obj, key, desc, context)
+                )
+            },
+            __has_property__: |obj, key, context| {
+                nested!(context, proxy_exotic_has_property(obj, key, context))
+            },
+            __try_get__: |obj, key, receiver, context| {
+                nested!(context, proxy_exotic_try_get(obj, key, receiver, context))
+            },
+            __get__: |obj, key, receiver, context| {
+                nested!(context, proxy_exotic_get(obj, key, receiver, context))
+            },
+            __set__: |obj, key, value, receiver, context| {
+                nested!(
+                    context,
+                    proxy_exotic_set(obj, key, value, receiver, context)
+                )
+            },
+            __delete__: |obj, key, context| {
+                nested!(context, proxy_exotic_delete(obj, key, context))
+            },
+            __own_property_keys__: |obj, context| {
+                nested!(context, proxy_exotic_own_property_keys(obj, context))
+            },
             ..ORDINARY_INTERNAL_METHODS
         };
 

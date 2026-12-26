@@ -1013,12 +1013,28 @@ impl Context {
         CompletionRecord::Throw(JsError::from_native(JsNativeError::error()))
     }
 
+    /// Counts a native operation that a script can nest to any depth against the recursion limit,
+    /// so that it fails instead of overflowing the native stack.
+    ///
+    /// Must be paired with [`Context::leave_native_recursion`] if it succeeds.
+    pub(crate) fn enter_native_recursion(&mut self) -> JsResult<()> {
+        self.check_runtime_limits()?;
+        self.vm.host_call_depth += 1;
+        Ok(())
+    }
+
+    /// Ends the operation started by [`Context::enter_native_recursion`].
+    pub(crate) fn leave_native_recursion(&mut self) {
+        self.vm.host_call_depth = self.vm.host_call_depth.saturating_sub(1);
+    }
+
     /// Checks if we haven't exceeded the defined runtime limits.
     pub(crate) fn check_runtime_limits(&self) -> JsResult<()> {
         // Must throw if the number of recursive calls exceeds the defined limit.
         //
         // `host_call_depth` accounts for nested host calls that re-enter the VM by invoking
-        // `Context::run()` recursively (for example, accessor calls).
+        // `Context::run()` recursively (for example, accessor calls), and for native operations
+        // that nest through `Context::enter_native_recursion()`.
         // Subtract 1 to exclude the dummy frame at index 0.
         let recursion_depth = (self.vm.frames.len() - 1).saturating_add(self.vm.host_call_depth);
         if self.vm.runtime_limits.recursion_limit() <= recursion_depth {

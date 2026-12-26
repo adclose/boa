@@ -668,6 +668,26 @@ pub(crate) fn ordinary_define_own_property(
     ))
 }
 
+/// Evaluates a call that can nest to any depth, counting it against the recursion limit.
+macro_rules! nested {
+    ($context:expr, $call:expr) => {{
+        $context.enter_native_recursion()?;
+        let result = $call;
+        $context.leave_native_recursion();
+        result
+    }};
+}
+pub(crate) use nested;
+
+/// Whether `$object` uses the ordinary implementation of an internal method. The ordinary
+/// methods walk such prototypes in a loop, as a prototype chain can be longer than the native
+/// stack is deep.
+macro_rules! is_ordinary {
+    ($object:expr, $method:ident) => {
+        std::ptr::fn_addr_eq($object.vtable().$method, ORDINARY_INTERNAL_METHODS.$method)
+    };
+}
+
 /// Abstract operation `OrdinaryHasProperty`.
 ///
 /// More information:
@@ -679,23 +699,35 @@ pub(crate) fn ordinary_has_property(
     key: &PropertyKey,
     context: &mut InternalMethodPropertyContext<'_>,
 ) -> JsResult<bool> {
-    // 1. Assert: IsPropertyKey(P) is true.
-    // 2. Let hasOwn be ? O.[[GetOwnProperty]](P).
-    // 3. If hasOwn is not undefined, return true.
-    if obj.__get_own_property__(key, context)?.is_some() {
-        Ok(true)
-    } else {
+    let mut current: JsObject;
+    let mut obj = obj;
+
+    loop {
+        // 1. Assert: IsPropertyKey(P) is true.
+        // 2. Let hasOwn be ? O.[[GetOwnProperty]](P).
+        // 3. If hasOwn is not undefined, return true.
+        if obj.__get_own_property__(key, context)?.is_some() {
+            return Ok(true);
+        }
+
         // 4. Let parent be ? O.[[GetPrototypeOf]]().
         let parent = obj.__get_prototype_of__(context)?;
 
         context.slot().set_not_cacheable_if_already_prototype();
         context.slot().attributes |= SlotAttributes::PROTOTYPE;
 
-        parent
-            // 5. If parent is not null, then
-            // a. Return ? parent.[[HasProperty]](P).
+        // 5. If parent is not null, then
+        let Some(parent) = parent else {
             // 6. Return false.
-            .map_or(Ok(false), |obj| obj.__has_property__(key, context))
+            return Ok(false);
+        };
+
+        // a. Return ? parent.[[HasProperty]](P).
+        if !is_ordinary!(parent, __has_property__) {
+            return nested!(context, parent.__has_property__(key, context));
+        }
+        current = parent;
+        obj = &current;
     }
 }
 
@@ -711,39 +743,46 @@ pub(crate) fn ordinary_get(
     receiver: JsValue,
     context: &mut InternalMethodPropertyContext<'_>,
 ) -> JsResult<JsValue> {
-    // 1. Assert: IsPropertyKey(P) is true.
-    // 2. Let desc be ? O.[[GetOwnProperty]](P).
-    match obj.__get_own_property__(key, context)? {
-        // If desc is undefined, then
-        None => {
-            // a. Let parent be ? O.[[GetPrototypeOf]]().
-            if let Some(parent) = obj.__get_prototype_of__(context)? {
-                context.slot().set_not_cacheable_if_already_prototype();
-                context.slot().attributes |= SlotAttributes::PROTOTYPE;
+    let mut current: JsObject;
+    let mut obj = obj;
 
-                // c. Return ? parent.[[Get]](P, Receiver).
-                parent.__get__(key, receiver, context)
-            }
-            // b. If parent is null, return undefined.
-            else {
-                Ok(JsValue::undefined())
-            }
+    // 1. Assert: IsPropertyKey(P) is true.
+    let desc = loop {
+        // 2. Let desc be ? O.[[GetOwnProperty]](P).
+        if let Some(desc) = obj.__get_own_property__(key, context)? {
+            break desc;
         }
-        Some(desc) => {
-            match desc {
-                // 4. If IsDataDescriptor(desc) is true, return desc.[[Value]].
-                CompletePropertyDescriptor::Data { value, .. } => Ok(value),
-                // 5. Assert: IsAccessorDescriptor(desc) is true.
-                // 6. Let getter be desc.[[Get]].
-                CompletePropertyDescriptor::Accessor { get, .. } => {
-                    // 7. If getter is undefined, return undefined.
-                    let Some(get) = get else {
-                        return Ok(JsValue::undefined());
-                    };
-                    // 8. Return ? Call(getter, Receiver).
-                    get.call(&receiver, &[], context)
-                }
-            }
+
+        // 3. If desc is undefined, then
+        // a. Let parent be ? O.[[GetPrototypeOf]]().
+        let Some(parent) = obj.__get_prototype_of__(context)? else {
+            // b. If parent is null, return undefined.
+            return Ok(JsValue::undefined());
+        };
+
+        context.slot().set_not_cacheable_if_already_prototype();
+        context.slot().attributes |= SlotAttributes::PROTOTYPE;
+
+        // c. Return ? parent.[[Get]](P, Receiver).
+        if !is_ordinary!(parent, __get__) {
+            return nested!(context, parent.__get__(key, receiver, context));
+        }
+        current = parent;
+        obj = &current;
+    };
+
+    match desc {
+        // 4. If IsDataDescriptor(desc) is true, return desc.[[Value]].
+        CompletePropertyDescriptor::Data { value, .. } => Ok(value),
+        // 5. Assert: IsAccessorDescriptor(desc) is true.
+        // 6. Let getter be desc.[[Get]].
+        CompletePropertyDescriptor::Accessor { get, .. } => {
+            // 7. If getter is undefined, return undefined.
+            let Some(get) = get else {
+                return Ok(JsValue::undefined());
+            };
+            // 8. Return ? Call(getter, Receiver).
+            get.call(&receiver, &[], context)
         }
     }
 }
@@ -764,39 +803,46 @@ pub(crate) fn ordinary_try_get(
     receiver: JsValue,
     context: &mut InternalMethodPropertyContext<'_>,
 ) -> JsResult<Option<JsValue>> {
-    // 1. Assert: IsPropertyKey(P) is true.
-    // 2. Let desc be ? O.[[GetOwnProperty]](P).
-    match obj.__get_own_property__(key, context)? {
-        // If desc is undefined, then
-        None => {
-            // a. Let parent be ? O.[[GetPrototypeOf]]().
-            if let Some(parent) = obj.__get_prototype_of__(context)? {
-                context.slot().set_not_cacheable_if_already_prototype();
-                context.slot().attributes |= SlotAttributes::PROTOTYPE;
+    let mut current: JsObject;
+    let mut obj = obj;
 
-                // c. Return ? parent.[[Get]](P, Receiver).
-                parent.__try_get__(key, receiver, context)
-            }
-            // b. If parent is null, return undefined.
-            else {
-                Ok(None)
-            }
+    // 1. Assert: IsPropertyKey(P) is true.
+    let desc = loop {
+        // 2. Let desc be ? O.[[GetOwnProperty]](P).
+        if let Some(desc) = obj.__get_own_property__(key, context)? {
+            break desc;
         }
-        Some(desc) => {
-            match desc {
-                // 4. If IsDataDescriptor(desc) is true, return desc.[[Value]].
-                CompletePropertyDescriptor::Data { value, .. } => Ok(Some(value)),
-                // 5. Assert: IsAccessorDescriptor(desc) is true.
-                // 6. Let getter be desc.[[Get]].
-                CompletePropertyDescriptor::Accessor { get, .. } => {
-                    // 7. If getter is undefined, return undefined.
-                    let Some(get) = get else {
-                        return Ok(Some(JsValue::undefined()));
-                    };
-                    // 8. Return ? Call(getter, Receiver).
-                    get.call(&receiver, &[], context).map(Some)
-                }
-            }
+
+        // 3. If desc is undefined, then
+        // a. Let parent be ? O.[[GetPrototypeOf]]().
+        let Some(parent) = obj.__get_prototype_of__(context)? else {
+            // b. If parent is null, return undefined.
+            return Ok(None);
+        };
+
+        context.slot().set_not_cacheable_if_already_prototype();
+        context.slot().attributes |= SlotAttributes::PROTOTYPE;
+
+        // c. Return ? parent.[[Get]](P, Receiver).
+        if !is_ordinary!(parent, __try_get__) {
+            return nested!(context, parent.__try_get__(key, receiver, context));
+        }
+        current = parent;
+        obj = &current;
+    };
+
+    match desc {
+        // 4. If IsDataDescriptor(desc) is true, return desc.[[Value]].
+        CompletePropertyDescriptor::Data { value, .. } => Ok(Some(value)),
+        // 5. Assert: IsAccessorDescriptor(desc) is true.
+        // 6. Let getter be desc.[[Get]].
+        CompletePropertyDescriptor::Accessor { get, .. } => {
+            // 7. If getter is undefined, return undefined.
+            let Some(get) = get else {
+                return Ok(Some(JsValue::undefined()));
+            };
+            // 8. Return ? Call(getter, Receiver).
+            get.call(&receiver, &[], context).map(Some)
         }
     }
 }
@@ -821,38 +867,46 @@ pub(crate) fn ordinary_set(
     // OrdinarySetWithOwnDescriptor ( O, P, V, Receiver, ownDesc )
     // https://tc39.es/ecma262/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinarysetwithowndescriptor
 
-    let mut has_own_desc = false;
+    let mut current: JsObject;
+    let mut obj = obj;
 
     // 1. Assert: IsPropertyKey(P) is true.
-    let own_desc = if let Some(desc) = obj.__get_own_property__(&key, context)? {
-        has_own_desc = true;
-        desc
-    }
-    // 2. If ownDesc is undefined, then
-    // a. Let parent be ? O.[[GetPrototypeOf]]().
-    // b. If parent is not null, then
-    else if let Some(parent) = obj.__get_prototype_of__(context)? {
-        context.slot().set_not_cacheable_if_already_prototype();
-        context.slot().attributes |= SlotAttributes::PROTOTYPE;
+    let (own_desc, has_own_desc) = loop {
+        if let Some(desc) = obj.__get_own_property__(&key, context)? {
+            break (desc, true);
+        }
 
-        // i. Return ? parent.[[Set]](P, V, Receiver).
-        return parent.__set__(key, value, receiver, context);
-    }
-    // c. Else,
-    else {
-        // It's not on prototype chain.
-        context
-            .slot()
-            .attributes
-            .remove(SlotAttributes::PROTOTYPE | SlotAttributes::NOT_CACHEABLE);
+        // 2. If ownDesc is undefined, then
+        // a. Let parent be ? O.[[GetPrototypeOf]]().
+        // b. If parent is not null, then
+        if let Some(parent) = obj.__get_prototype_of__(context)? {
+            context.slot().set_not_cacheable_if_already_prototype();
+            context.slot().attributes |= SlotAttributes::PROTOTYPE;
 
-        // i. Set ownDesc to the PropertyDescriptor { [[Value]]: undefined, [[Writable]]: true,
-        // [[Enumerable]]: true, [[Configurable]]: true }.
-        CompletePropertyDescriptor::Data {
-            value: JsValue::undefined(),
-            writable: true,
-            enumerable: true,
-            configurable: true,
+            // i. Return ? parent.[[Set]](P, V, Receiver).
+            if !is_ordinary!(parent, __set__) {
+                return nested!(context, parent.__set__(key, value, receiver, context));
+            }
+            current = parent;
+            obj = &current;
+        }
+        // c. Else,
+        else {
+            // It's not on prototype chain.
+            context
+                .slot()
+                .attributes
+                .remove(SlotAttributes::PROTOTYPE | SlotAttributes::NOT_CACHEABLE);
+
+            // i. Set ownDesc to the PropertyDescriptor { [[Value]]: undefined, [[Writable]]: true,
+            // [[Enumerable]]: true, [[Configurable]]: true }.
+            let desc = CompletePropertyDescriptor::Data {
+                value: JsValue::undefined(),
+                writable: true,
+                enumerable: true,
+                configurable: true,
+            };
+            break (desc, false);
         }
     };
 
