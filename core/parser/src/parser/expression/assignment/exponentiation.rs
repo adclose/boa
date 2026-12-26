@@ -18,7 +18,7 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{
-    Keyword, Punctuator,
+    Expression, Keyword, Punctuator,
     expression::operator::{Binary, binary::ArithmeticOp},
 };
 use boa_interner::Interner;
@@ -48,6 +48,21 @@ impl ExponentiationExpression {
             allow_yield: allow_yield.into(),
             allow_await: allow_await.into(),
         }
+    }
+
+    /// Parses the right operand of `**`.
+    ///
+    /// This is separate from `parse` to keep the stack frame of `parse` small, since every nested
+    /// expression goes through it.
+    #[inline(never)]
+    fn parse_exponent<R: ReadChar>(
+        self,
+        base: Expression,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<Binary> {
+        let exponent = self.parse(cursor, interner)?.try_into_expression()?;
+        Ok(Binary::new(ArithmeticOp::Exp.into(), base, exponent))
     }
 }
 
@@ -84,12 +99,7 @@ where
             && tok.kind() == &TokenKind::Punctuator(Punctuator::Exp)
         {
             cursor.advance(interner);
-            return Ok(Binary::new(
-                ArithmeticOp::Exp.into(),
-                lhs,
-                self.parse(cursor, interner)?.try_into_expression()?,
-            )
-            .into());
+            return self.parse_exponent(lhs, cursor, interner).map(Into::into);
         }
         Ok(lhs.into())
     }

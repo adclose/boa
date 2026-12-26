@@ -1,6 +1,10 @@
-use crate::parser::tests::{check_invalid_script, check_script_parser};
+use crate::{
+    Parser, Source,
+    parser::tests::{check_invalid_script, check_script_parser},
+};
 use boa_ast::{
     Declaration, Expression, LinearPosition, LinearSpan, Span, Statement, StatementList,
+    StatementListItem,
     declaration::{LexicalDeclaration, Variable},
     expression::{
         Call, Identifier, Parenthesized, RegExpLiteral,
@@ -12,8 +16,9 @@ use boa_ast::{
         },
     },
     function::{AsyncArrowFunction, FormalParameter, FormalParameterList, FunctionBody},
+    scope::Scope,
 };
-use boa_interner::{Interner, Sym};
+use boa_interner::{Interner, Sym, ToInternedString};
 use boa_macros::utf16;
 
 /// Checks numeric operations
@@ -1247,4 +1252,55 @@ fn check_non_reserved_identifiers() {
     check_non_reserved_identifier!("of");
     check_non_reserved_identifier!("set");
     check_non_reserved_identifier!("target");
+}
+
+/// Checks precedence and associativity by comparing against explicitly grouped expressions.
+#[test]
+fn check_binary_operator_grouping() {
+    /// Parenthesizes every binary expression.
+    fn group(source: &str) -> String {
+        fn write(expr: &Expression, interner: &Interner) -> String {
+            match expr {
+                Expression::Binary(b) => format!(
+                    "({} {} {})",
+                    write(b.lhs(), interner),
+                    b.op(),
+                    write(b.rhs(), interner)
+                ),
+                Expression::BinaryInPrivate(b) => {
+                    format!("(# in {})", write(b.rhs(), interner))
+                }
+                _ => expr.to_interned_string(interner),
+            }
+        }
+        let interner = &mut Interner::default();
+        let script = Parser::new(Source::from_bytes(source))
+            .parse_script(&Scope::new_global(), interner)
+            .unwrap();
+        let StatementListItem::Statement(statement) = &script.statements().statements()[0] else {
+            panic!("expected a statement");
+        };
+        let Statement::Expression(expr) = statement.as_ref() else {
+            panic!("expected an expression");
+        };
+        write(expr, interner)
+    }
+
+    assert_eq!(
+        group("a | b ^ c & d == e < f << g + h * i"),
+        "(a | (b ^ (c & (d == (e < (f << (g + (h * i))))))))"
+    );
+    assert_eq!(
+        group("a * b + c << d < e == f & g ^ h | i"),
+        "((((((((a * b) + c) << d) < e) == f) & g) ^ h) | i)"
+    );
+    assert_eq!(group("a - b - c + d"), "(((a - b) - c) + d)");
+    assert_eq!(group("a / b % c * d"), "(((a / b) % c) * d)");
+    assert_eq!(
+        group("a in b instanceof c > d"),
+        "(((a in b) instanceof c) > d)"
+    );
+    assert_eq!(group("a + b ** c ** d * e"), "(a + ((b ** (c ** d)) * e))");
+    assert_eq!(group("a == b != c === d"), "(((a == b) != c) === d)");
+    assert_eq!(group("a & b || c | d && e"), "((a & b) || ((c | d) && e))");
 }
