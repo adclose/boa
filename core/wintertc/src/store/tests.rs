@@ -1,4 +1,5 @@
 use super::*;
+use super::{JsValueStore, ValueStoreInner};
 use boa_engine::context::HostHooks;
 use boa_engine::object::builtins::JsArrayBuffer;
 use std::rc::Rc;
@@ -77,4 +78,21 @@ fn empty_array_buffer_roundtrip() {
     let cloned_ab = JsArrayBuffer::from_object(cloned_obj.clone()).unwrap();
 
     assert_eq!(cloned_ab.byte_length(), 0);
+}
+
+#[test]
+fn replace_is_visible_to_existing_clones() {
+    let store = JsValueStore::empty();
+    let alias = store.clone();
+
+    store.replace(ValueStoreInner::Array(vec![Some(alias.clone())]));
+
+    assert!(matches!(alias.0.get(), Some(ValueStoreInner::Array(_))));
+}
+
+#[test]
+#[should_panic(expected = "ValueStoreInner must be empty.")]
+fn replace_panics_on_filled_store() {
+    let store = JsValueStore::new(ValueStoreInner::Null);
+    store.replace(ValueStoreInner::Undefined);
 }

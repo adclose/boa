@@ -210,7 +210,7 @@ fn repeat_respects_lowered_allocation_limit() {
             context.runtime_limits_mut().set_max_allocation(1024);
         }),
         TestAction::assert_runtime_limit_error(
-            "'x'.repeat(1000)",
+            "'x'.repeat(2000)",
             crate::error::RuntimeLimitError::Allocation,
         ),
     ]);

@@ -1590,7 +1590,7 @@ impl String {
         };
 
         let fill_len_usize =
-            usize::try_from(fill_len).map_err(|_| crate::error::RuntimeLimitError::Allocation)?;
+            usize::try_from(fill_len).map_err(|_| RuntimeLimitError::Allocation)?;
         let mut truncated_string_filler = context.try_vec_with_capacity(fill_len_usize)?;
         let filler_slice = filler.to_vec();
         for _ in 0..repetitions {

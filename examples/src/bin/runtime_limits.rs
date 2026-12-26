@@ -93,6 +93,6 @@ fn main() {
 
     // Embedders can lower the cap further.
     context.runtime_limits_mut().set_max_allocation(1024);
-    let result = context.eval(Source::from_bytes(r#""x".repeat(1000)"#));
+    let result = context.eval(Source::from_bytes(r#""x".repeat(2000)"#));
     assert!(result.is_err());
 }

@@ -210,36 +210,11 @@ impl JsValueStore {
 
         let v = from::try_from_js_value(value, &mut seen, context)?;
 
-        for (buffer, mut store) in transfers {
+        for (buffer, store) in transfers {
             let data = buffer.detach(&JsValue::undefined())?;
-            // SAFETY: This store was created empty above and is filled exactly once.
-            unsafe {
-                store.replace(ValueStoreInner::ArrayBuffer(data));
-            }
+            store.replace(ValueStoreInner::ArrayBuffer(data));
         }
 
         Ok(v)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{JsValueStore, ValueStoreInner};
-
-    #[test]
-    fn replace_is_visible_to_existing_clones() {
-        let store = JsValueStore::empty();
-        let alias = store.clone();
-
-        store.replace(ValueStoreInner::Array(vec![Some(alias.clone())]));
-
-        assert!(matches!(alias.0.get(), Some(ValueStoreInner::Array(_))));
-    }
-
-    #[test]
-    #[should_panic(expected = "ValueStoreInner must be empty.")]
-    fn replace_panics_on_filled_store() {
-        let store = JsValueStore::new(ValueStoreInner::Null);
-        store.replace(ValueStoreInner::Undefined);
     }
 }
