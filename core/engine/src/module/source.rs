@@ -68,6 +68,10 @@ enum ModuleStatus {
         ancestor_index: usize,
     },
     PreLinked {
+        // Kept because the module has to be unlinked if a module in the same cycle fails to link.
+        #[unsafe_ignore_trace]
+        source: boa_ast::Module,
+        source_text: SourceText,
         environment: Gc<DeclarativeEnvironment>,
         context: SourceTextContext,
         ancestor_index: usize,
@@ -846,6 +850,11 @@ impl SourceTextModule {
                         source,
                         source_text,
                         ..
+                    }
+                    | ModuleStatus::PreLinked {
+                        source,
+                        source_text,
+                        ..
                     } => ModuleStatus::Unlinked {
                         source,
                         source_text,
@@ -1003,6 +1012,7 @@ impl SourceTextModule {
                             ancestor_index: info,
                             context,
                             environment,
+                            ..
                         } => ModuleStatus::Linked {
                             ancestor_index: info,
                             context,
@@ -1933,7 +1943,13 @@ impl SourceTextModule {
 
         // 16. Set module.[[Context]] to moduleContext.
         self.status.borrow_mut().transition(|state| match state {
-            ModuleStatus::Linking { ancestor_index, .. } => ModuleStatus::PreLinked {
+            ModuleStatus::Linking {
+                source,
+                source_text,
+                ancestor_index,
+            } => ModuleStatus::PreLinked {
+                source,
+                source_text,
                 environment: env,
                 ancestor_index,
                 context: SourceTextContext {
