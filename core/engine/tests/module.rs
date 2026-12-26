@@ -452,3 +452,34 @@ fn test_dynamic_import_symbol_key() {
         PromiseState::Pending => panic!("Dynamic import is still pending"),
     }
 }
+
+#[test]
+fn link_error_in_a_module_cycle() {
+    use boa_engine::module::MapModuleLoader;
+
+    let loader = Rc::new(MapModuleLoader::new());
+    let context = &mut Context::builder()
+        .module_loader(loader.clone())
+        .build()
+        .unwrap();
+    let mut parse = |path: &str, source: &str| {
+        let module = Module::parse(Source::from_bytes(source), None, context).unwrap();
+        loader.insert(path, module.clone());
+        module
+    };
+    // By the time that the missing export is found, `b` and `c` are ready to be linked.
+    let main = parse("/a", "import { missing } from '/b';");
+    let b = parse("/b", "import '/c'; import '/a'; export const b = 1;");
+    parse("/c", "import '/b';");
+
+    // Linking has to fail in the same way when it is attempted again.
+    for module in [&main, &main, &b] {
+        let promise = module.load_link_evaluate(context);
+        context.run_jobs().unwrap();
+        let PromiseState::Rejected(error) = promise.state() else {
+            panic!("expected an error, got {:?}", promise.state());
+        };
+        let error = error.to_string(context).unwrap().to_std_string_escaped();
+        assert!(error.contains("SyntaxError"), "{error}");
+    }
+}
