@@ -745,9 +745,9 @@ where
                 }
             }
 
-            if let Some(peek_token) = cursor.peek(0, interner)?
-                && peek_token.kind() == &TokenKind::Punctuator(Punctuator::Comma)
-            {
+            // The comma is only optional after the last element.
+            let token = cursor.peek(0, interner).or_abrupt()?;
+            if token.kind() != &TokenKind::Punctuator(Punctuator::CloseBlock) {
                 cursor.expect(
                     TokenKind::Punctuator(Punctuator::Comma),
                     "object binding pattern",
@@ -833,6 +833,16 @@ where
                         last_elision_or_first = true;
                     }
                     continue;
+                }
+                // Elements must be separated by a comma.
+                _ if !last_elision_or_first => {
+                    let token = cursor.next(interner).or_abrupt()?;
+                    return Err(Error::expected(
+                        [",".to_owned(), "]".to_owned()],
+                        token.to_string(interner),
+                        token.span(),
+                        "array binding pattern",
+                    ));
                 }
                 TokenKind::Punctuator(Punctuator::Spread) => {
                     cursor.expect(

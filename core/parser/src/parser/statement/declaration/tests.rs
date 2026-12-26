@@ -1436,3 +1436,49 @@ fn export_default_async_arrow_await_and_multi_param() {
         interner,
     );
 }
+
+#[test]
+fn binding_pattern_elements_must_be_separated_by_commas() {
+    for pattern in [
+        "{a b}",
+        "{a: b c}",
+        "{a = 1 b}",
+        "{a: [b] c}",
+        "{a: {b} c}",
+        "{a ...b}",
+        "{,}",
+        "[a b]",
+        "[a = 1 b]",
+        "[[a] b]",
+        "[{a} b]",
+        "[a ...b]",
+        "[a, b c]",
+    ] {
+        check_invalid_script(&format!("let {pattern} = x;"));
+        check_invalid_script(&format!("(function({pattern}) {{}})"));
+    }
+}
+
+#[test]
+fn binding_patterns_allow_trailing_commas_and_elisions() {
+    for pattern in [
+        "{}",
+        "{a}",
+        "{a,}",
+        "{a, b}",
+        "{a: b, c = 1, ...d}",
+        "[]",
+        "[,]",
+        "[a]",
+        "[a,]",
+        "[a, b]",
+        "[a, , b]",
+        "[, a, , ...b]",
+        "[[a], {b},]",
+    ] {
+        let source = format!("let {pattern} = x;");
+        Parser::new(Source::from_bytes(&source))
+            .parse_script(&Scope::new_global(), &mut Interner::default())
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+    }
+}
