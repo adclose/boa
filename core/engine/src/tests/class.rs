@@ -309,3 +309,22 @@ fn class_field_initializer_sets_a_static_private_field() {
         TestAction::assert_eq("c.id", 2),
     ]);
 }
+
+#[test]
+fn computed_method_key_functions_resolve_bindings() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const g = "a";
+            class C {
+                [(() => g)()]() { return 1; }
+                get [((o) => o)("b")]() { return 2; }
+                static [(() => { const l = g + "s"; return () => l; })()()]() { return 3; }
+            }
+            const E = class { [((o) => o + "")("c")]() { return 4; } };
+            function f(p) { return class { [(() => p)()]() { return 5; } }; }
+        "#}),
+        TestAction::assert_eq("new C().a() + new C().b + C.as()", 6),
+        TestAction::assert_eq("new E().c()", 4),
+        TestAction::assert_eq("new (f('d'))().d()", 5),
+    ]);
+}
