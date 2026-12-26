@@ -10,6 +10,8 @@ use rustc_hash::FxHashSet;
 use std::sync::{Arc, OnceLock};
 
 mod from;
+#[cfg(test)]
+mod tests;
 mod to;
 
 #[cfg(test)]

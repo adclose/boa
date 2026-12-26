@@ -258,7 +258,7 @@ pub(super) fn try_from_js_value(
         JsVariant::BigInt(b) => Ok(JsValueStore::new(ValueStoreInner::BigInt(
             b.as_inner().clone(),
         ))),
-        JsVariant::Object(ref o) => try_from_js_object(o, seen, context),
+        JsVariant::Object(ref o) => context.recurse(|context| try_from_js_object(o, seen, context)),
 
         // Symbols cannot be transferred/cloned.
         JsVariant::Symbol(_) => Err(unsupported_type()),

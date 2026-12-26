@@ -914,3 +914,22 @@ fn js_controlled_allocation_limit() {
         ),
     ]);
 }
+
+#[test]
+fn recursion_in_native_functions_is_limited() {
+    const NEST: &str =
+        "let a = [], o = {}; for (let i = 0; i < 100_000; i++) { a = [a]; o = { o }; }";
+    for script in [
+        "JSON.stringify(a)",
+        "JSON.stringify(o)",
+        "a.flat(Infinity)",
+        "JSON.parse('[1, 2]', function (k, v) { if (k === '0') this[1] = a; return v; })",
+    ] {
+        run_test_actions([
+            TestAction::run(NEST),
+            TestAction::assert_runtime_limit_error(script, RuntimeLimitError::Recursion),
+            // The depth is restored, so the context is still usable.
+            TestAction::assert_eq("JSON.stringify([[1], [2]])", js_str!("[[1],[2]]")),
+        ]);
+    }
+}
