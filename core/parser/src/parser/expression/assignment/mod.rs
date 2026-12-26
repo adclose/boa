@@ -26,6 +26,8 @@ use crate::{
                 conditional::ConditionalExpression,
                 r#yield::YieldExpression,
             },
+            primary::PrimaryExpression,
+            unary::UnaryExpression,
         },
         name_in_lexically_declared_names,
     },
@@ -88,6 +90,21 @@ where
     type Output = Expression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Expression> {
+        cursor.check_nesting(interner)?;
+
+        // The source was already checked to be valid JSON, which doesn't have any operators except
+        // for negative numbers. Skip the productions of the operators to save time and stack space.
+        if cursor.json_parse() {
+            cursor.set_goal(InputElement::RegExp);
+            let token = cursor.peek(0, interner).or_abrupt()?;
+            return if token.kind() == &TokenKind::Punctuator(Punctuator::Sub) {
+                UnaryExpression::new(self.allow_yield, self.allow_await).parse(cursor, interner)
+            } else {
+                PrimaryExpression::new(self.allow_yield, self.allow_await).parse(cursor, interner)
+            }?
+            .try_into_expression();
+        }
+
         cursor.set_goal(InputElement::RegExp);
 
         match cursor.peek(0, interner).or_abrupt()?.kind() {

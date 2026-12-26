@@ -362,3 +362,31 @@ fn json_stringify_cyclic_nested_object_throws_type_error() {
         "cyclic object value",
     )]);
 }
+
+#[test]
+fn json_parse_deep_nesting_is_a_syntax_error() {
+    fn test() {
+        run_test_actions([
+            TestAction::assert("JSON.parse('['.repeat(20) + ']'.repeat(20)) instanceof Array"),
+            TestAction::run(indoc! {"
+                let caught;
+                try {
+                    JSON.parse('['.repeat(20_000) + ']'.repeat(20_000));
+                } catch (e) {
+                    caught = e;
+                }
+            "}),
+            TestAction::assert("caught instanceof SyntaxError"),
+            // The sign of a negative number is the only operator in JSON.
+            TestAction::assert_eq("JSON.parse('{\"a\": [-1.5, -0]}').a[0]", -1.5),
+        ]);
+    }
+
+    // With debug assertions, the default stack limit of the parser is sized for a main thread.
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(test)
+        .unwrap()
+        .join()
+        .unwrap();
+}

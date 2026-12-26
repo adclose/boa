@@ -1,5 +1,6 @@
 //! Cursor implementation for the parser.
 mod buffered_lexer;
+mod stack_guard;
 
 use crate::{
     Error,
@@ -10,6 +11,7 @@ use crate::{
 use boa_ast::{LinearPosition, PositionGroup, Punctuator, Spanned};
 use boa_interner::Interner;
 use buffered_lexer::BufferedLexer;
+use stack_guard::StackGuard;
 
 /// The result of a peek for a semicolon.
 #[derive(Debug)]
@@ -37,6 +39,9 @@ pub(super) struct Cursor<R> {
 
     /// Tracks the number of tagged templates that are currently being parsed.
     tagged_templates_count: u32,
+
+    /// Limits the native stack used by nested productions.
+    stack_guard: StackGuard,
 }
 
 impl<R> Cursor<R>
@@ -51,6 +56,7 @@ where
             json_parse: false,
             identifier: 0,
             tagged_templates_count: 0,
+            stack_guard: StackGuard::new(),
         }
     }
 
@@ -145,6 +151,27 @@ where
     /// Set if the cursor is currently in a arrow function declaration.
     pub(super) fn set_arrow(&mut self, arrow: bool) {
         self.arrow = arrow;
+    }
+
+    /// Starts measuring the native stack usage from the current frame.
+    pub(super) fn reset_stack_guard(&mut self) {
+        self.stack_guard.reset();
+    }
+
+    /// Sets the maximum native stack usage, in bytes.
+    pub(super) fn set_stack_limit(&mut self, limit: usize) {
+        self.stack_guard.set_limit(limit);
+    }
+
+    /// Checks that there is stack space left to parse a nested production.
+    ///
+    /// Every cycle of productions must go through this check.
+    pub(super) fn check_nesting(&mut self, interner: &mut Interner) -> ParseResult<()> {
+        if self.stack_guard.is_exceeded() {
+            let position = self.peek(0, interner).or_abrupt()?.span().start();
+            return Err(Error::general("source code is nested too deeply", position));
+        }
+        Ok(())
     }
 
     /// Returns if the cursor is currently used in `JSON.parse`.
