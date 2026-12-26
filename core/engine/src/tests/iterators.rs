@@ -362,3 +362,41 @@ fn array_rest_iterator_already_done_before_rest() {
         TestAction::assert("arrayEquals(rest, [])"),
     ]);
 }
+
+#[test]
+fn destructuring_does_not_advance_an_exhausted_iterator() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            function calls(length, destructure) {
+                let calls = 0;
+                destructure({
+                    [Symbol.iterator]() { return this; },
+                    next() {
+                        // Finishing isn't permanent here, which must not be noticed.
+                        return { value: 1, done: ++calls === length + 1 };
+                    },
+                    return() { throw new Error("must not be closed"); },
+                });
+                return calls;
+            }
+        "#}),
+        TestAction::assert_eq("calls(0, (it) => { const [a, b, c] = it; })", 1),
+        TestAction::assert_eq("calls(1, (it) => { const [a, b, c] = it; })", 2),
+        TestAction::assert_eq("calls(0, (it) => { const [, , c] = it; })", 1),
+        TestAction::assert_eq(
+            "calls(0, (it) => { let a, o = {}; [a, o.b, o['c']] = it; })",
+            1,
+        ),
+        TestAction::assert_eq(
+            "calls(0, (it) => { const [a = 1, [b] = [2], {c} = {}] = it; })",
+            1,
+        ),
+        TestAction::assert_eq("calls(0, ([a, b]) => {})", 1),
+        TestAction::assert_eq("calls(1, (it) => { const [a, b, ...c] = it; })", 2),
+        TestAction::assert_eq("calls(0, (it) => { for (const [a, b] of [it]); })", 1),
+        TestAction::assert_eq(
+            "calls(0, (it) => { try { throw it } catch ([a, b]) {} })",
+            1,
+        ),
+    ]);
+}

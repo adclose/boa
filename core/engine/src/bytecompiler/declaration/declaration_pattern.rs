@@ -288,14 +288,14 @@ impl ByteCompiler<'_> {
         match element {
             // ArrayBindingPattern : [ Elision ]
             Elision => {
-                self.iterator_next(true);
+                self.iterator_next_if_not_done();
             }
             // SingleNameBinding : BindingIdentifier Initializer[opt]
             SingleName {
                 ident,
                 default_init,
             } => {
-                self.iterator_next(true);
+                self.iterator_next_if_not_done();
                 let value = self.register_allocator.alloc();
                 self.bytecode.emit_iterator_done(value.variable());
                 self.if_else(
@@ -319,7 +319,7 @@ impl ByteCompiler<'_> {
             } => {
                 let value = self.register_allocator.alloc();
                 self.access_set(Access::Property { access }, |compiler| {
-                    compiler.iterator_next(true);
+                    compiler.iterator_next_if_not_done();
                     compiler.bytecode.emit_iterator_done(value.variable());
                     compiler.if_else(
                         &value,
@@ -342,7 +342,7 @@ impl ByteCompiler<'_> {
                 pattern,
                 default_init,
             } => {
-                self.iterator_next(true);
+                self.iterator_next_if_not_done();
                 let value = self.register_allocator.alloc();
                 self.bytecode.emit_iterator_done(value.variable());
                 self.if_else(

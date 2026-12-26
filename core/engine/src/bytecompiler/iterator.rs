@@ -25,6 +25,18 @@ impl ByteCompiler<'_> {
         self.register_allocator.dealloc(needs_throw);
     }
 
+    /// Advances the iterator, unless a previous step already exhausted it.
+    ///
+    /// Additionally pops the iterator from the iterator stack if any error occurs.
+    pub(crate) fn iterator_next_if_not_done(&mut self) {
+        let done = self.register_allocator.alloc();
+        self.bytecode.emit_iterator_done(done.variable());
+        let skip = self.jump_if_true(&done);
+        self.register_allocator.dealloc(done);
+        self.iterator_next(true);
+        self.patch_jump(skip);
+    }
+
     /// Compiles the `IteratorValue` instruction.
     ///
     /// If `pop_on_error` is true, it will additionally pop the
