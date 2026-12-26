@@ -13,8 +13,10 @@ Each is on its own branch, ready to propose upstream:
 - `perf/operator-loop`: parse binary operators in one loop, which takes about half the stack.
 - `fix/parser-stack-limit`: report a syntax error for source code that is nested too deeply, instead
   of overflowing the native stack.
+- `fix/prototype-chain-recursion`: look up properties through long prototype chains in a loop, and
+  apply the recursion limit to nested proxies, instead of overflowing the native stack.
 
-Upstream pull requests #5638, #5660, #5661, #5675 and #5684 address the same crashes in other ways.
+Upstream pull requests #5638, #5660, #5661, #5675 and #5684 address the crashes of the first and third in other ways.
 
 ## Pull requests merged from upstream contributors
 
