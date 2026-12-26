@@ -90,6 +90,7 @@ where
     type Output = ast::Expression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let mut chain = cursor.start_chain();
         let mut lhs = AssignmentExpression::new(self.allow_in, self.allow_yield, self.allow_await)
             .parse(cursor, interner)?;
         while let Some(tok) = cursor.peek(0, interner)? {
@@ -98,13 +99,13 @@ where
                     if cursor.peek(1, interner).or_abrupt()?.kind()
                         == &TokenKind::Punctuator(Punctuator::CloseParen)
                     {
-                        return Ok(lhs);
+                        break;
                     }
 
                     if cursor.peek(1, interner).or_abrupt()?.kind()
                         == &TokenKind::Punctuator(Punctuator::Spread)
                     {
-                        return Ok(lhs);
+                        break;
                     }
 
                     cursor.advance(interner);
@@ -122,11 +123,13 @@ where
                         .parse(cursor, interner)?,
                     )
                     .into();
+                    cursor.add_link(&mut chain, interner)?;
                 }
                 _ => break,
             }
         }
 
+        cursor.end_chain(chain);
         Ok(lhs)
     }
 }
@@ -201,6 +204,7 @@ impl ShortCircuitExpression {
         interner: &mut Interner,
     ) -> ParseResult<ast::Expression> {
         let mut previous = self.previous;
+        let mut chain = cursor.continue_chain();
 
         while let Some(tok) = cursor.peek(0, interner)? {
             match tok.kind() {
@@ -266,7 +270,9 @@ impl ShortCircuitExpression {
                 }
                 _ => break,
             }
+            cursor.add_link(&mut chain, interner)?;
         }
+        cursor.end_chain(chain);
         Ok(current_node)
     }
 }
@@ -278,20 +284,19 @@ where
     type Output = FormalParameterListOrExpression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        let current_node = BinaryExpression::new(self.allow_in, self.allow_yield, self.allow_await)
+        let chain = cursor.start_chain();
+        let mut node = BinaryExpression::new(self.allow_in, self.allow_yield, self.allow_await)
             .parse(cursor, interner)?;
-        let FormalParameterListOrExpression::Expression(current_node) = current_node else {
-            return Ok(current_node);
-        };
-
-        match cursor.peek(0, interner)?.map(Token::kind) {
-            Some(TokenKind::Punctuator(
-                Punctuator::BoolAnd | Punctuator::BoolOr | Punctuator::Coalesce,
-            )) => self
-                .parse_operators(current_node, cursor, interner)
-                .map(Into::into),
-            _ => Ok(current_node.into()),
+        if let FormalParameterListOrExpression::Expression(expression) = node {
+            node = match cursor.peek(0, interner)?.map(Token::kind) {
+                Some(TokenKind::Punctuator(
+                    Punctuator::BoolAnd | Punctuator::BoolOr | Punctuator::Coalesce,
+                )) => self.parse_operators(expression, cursor, interner)?.into(),
+                _ => expression.into(),
+            };
         }
+        cursor.end_chain(chain);
+        Ok(node)
     }
 }
 
@@ -434,6 +439,7 @@ where
     type Output = FormalParameterListOrExpression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let mut chain = cursor.start_chain();
         let in_private = if self.allow_in.0 && self.loosest <= Precedence::Relational {
             self.parse_in_private(cursor, interner)?
         } else {
@@ -449,6 +455,7 @@ where
             {
                 FormalParameterListOrExpression::Expression(expression) => expression,
                 parameters @ FormalParameterListOrExpression::FormalParameterList { .. } => {
+                    cursor.end_chain(chain);
                     return Ok(parameters);
                 }
             }
@@ -480,8 +487,10 @@ where
             cursor.advance(interner);
             let rhs = self.parse_rhs(precedence, cursor, interner)?;
             lhs = Binary::new(op, lhs, rhs).into();
+            cursor.add_link(&mut chain, interner)?;
         }
 
+        cursor.end_chain(chain);
         Ok(lhs.into())
     }
 }

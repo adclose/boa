@@ -150,6 +150,7 @@ where
         }
 
         cursor.set_goal(InputElement::TemplateTail);
+        let chain = cursor.start_chain();
 
         let mut lhs: FormalParameterListOrExpression =
             if let Some(start) = is_keyword_call(Keyword::Super, cursor, interner)? {
@@ -296,6 +297,7 @@ where
             .into();
         }
 
+        cursor.end_chain(chain);
         Ok(lhs)
     }
 }

@@ -61,6 +61,7 @@ where
     type Output = FormalParameterListOrExpression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let mut chain = cursor.start_chain();
         cursor.check_nesting(interner)?;
 
         cursor.set_goal(InputElement::RegExp);
@@ -232,6 +233,7 @@ where
         };
 
         let FormalParameterListOrExpression::Expression(mut lhs) = lhs else {
+            cursor.end_chain(chain);
             return Ok(lhs);
         };
 
@@ -310,8 +312,10 @@ where
                 }
                 _ => break,
             }
+            cursor.add_link(&mut chain, interner)?;
         }
 
+        cursor.end_chain(chain);
         Ok(lhs.into())
     }
 }
