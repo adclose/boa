@@ -38,3 +38,21 @@ fn object_properties_return_order() {
         ),
     ]);
 }
+
+#[test]
+fn long_prototype_chain_does_not_overflow_the_stack() {
+    run_test_actions([
+        TestAction::run(
+            "const base = { x: 1, get y() { return this.z; }, set w(v) { this.z = v; } };
+             let o = base;
+             for (let i = 0; i < 100000; i++) o = Object.create(o);",
+        ),
+        TestAction::assert("o.x === 1 && o.missing === undefined"),
+        TestAction::assert("'x' in o && !('missing' in o)"),
+        TestAction::assert("base.isPrototypeOf(o)"),
+        TestAction::assert("o.w = 5; o.y === 5 && o.z === 5 && !('z' in base)"),
+        TestAction::assert("o.x = 2; o.x === 2 && base.x === 1"),
+        TestAction::assert("{ let n = 0; for (const k in o) n++; n === 4 }"),
+        TestAction::assert("with (o) { x === 2 && typeof missing === 'undefined' }"),
+    ]);
+}

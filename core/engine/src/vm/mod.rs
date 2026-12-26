@@ -1051,11 +1051,25 @@ impl Context {
     ///
     /// Returns [`RuntimeLimitError::Recursion`] if the limit was reached, or the error from `f`.
     pub fn recurse<T>(&mut self, f: impl FnOnce(&mut Self) -> JsResult<T>) -> JsResult<T> {
+        self.enter_native_recursion()?;
+        let result = f(self);
+        self.leave_native_recursion();
+        result
+    }
+
+    /// Counts a native operation that a script can nest to any depth against the recursion limit,
+    /// so that it fails instead of overflowing the native stack.
+    ///
+    /// Must be paired with [`Context::leave_native_recursion`] if it succeeds.
+    pub(crate) fn enter_native_recursion(&mut self) -> JsResult<()> {
         self.check_runtime_limits()?;
         self.vm.host_call_depth += 1;
-        let result = f(self);
+        Ok(())
+    }
+
+    /// Ends the operation started by [`Context::enter_native_recursion`].
+    pub(crate) fn leave_native_recursion(&mut self) {
         self.vm.host_call_depth = self.vm.host_call_depth.saturating_sub(1);
-        result
     }
 
     /// Checks if we haven't exceeded the defined runtime limits.
