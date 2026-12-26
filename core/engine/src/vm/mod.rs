@@ -1013,12 +1013,31 @@ impl Context {
         CompletionRecord::Throw(JsError::from_native(JsNativeError::error()))
     }
 
+    /// Runs `f` one recursion level deeper, failing if that exceeds the
+    /// [recursion limit][crate::vm::RuntimeLimits::recursion_limit].
+    ///
+    /// Native functions that recurse to a depth controlled by a script (for example, by walking a
+    /// nested object) must do so through this method. Such recursion doesn't push a call frame, so
+    /// it would otherwise overflow the native stack, which aborts the process.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeLimitError::Recursion`] if the limit was reached, or the error from `f`.
+    pub fn recurse<T>(&mut self, f: impl FnOnce(&mut Self) -> JsResult<T>) -> JsResult<T> {
+        self.check_runtime_limits()?;
+        self.vm.host_call_depth += 1;
+        let result = f(self);
+        self.vm.host_call_depth = self.vm.host_call_depth.saturating_sub(1);
+        result
+    }
+
     /// Checks if we haven't exceeded the defined runtime limits.
     pub(crate) fn check_runtime_limits(&self) -> JsResult<()> {
         // Must throw if the number of recursive calls exceeds the defined limit.
         //
         // `host_call_depth` accounts for nested host calls that re-enter the VM by invoking
-        // `Context::run()` recursively (for example, accessor calls).
+        // `Context::run()` recursively (for example, accessor calls), and for native functions that
+        // recurse through `Context::recurse()`.
         // Subtract 1 to exclude the dummy frame at index 0.
         let recursion_depth = (self.vm.frames.len() - 1).saturating_add(self.vm.host_call_depth);
         if self.vm.runtime_limits.recursion_limit() <= recursion_depth {
