@@ -11,10 +11,17 @@ Each is on its own branch, ready to propose upstream:
 - `fix/native-recursion`: apply the recursion limit to `JSON.stringify`, `JSON.parse` with a reviver,
   `Array.prototype.flat` and `structuredClone`, instead of overflowing the native stack.
 - `perf/operator-loop`: parse binary operators in one loop, which takes about half the stack.
-- `fix/parser-stack-limit`: report a syntax error for source code that is nested too deeply, instead
-  of overflowing the native stack.
+- `fix/parser-stack-limit`: report a syntax error for source code that is nested too deeply, or has
+  chains such as `a.b.c` that are too long, instead of overflowing the native stack.
 - `fix/prototype-chain-recursion`: look up properties through long prototype chains in a loop, and
   apply the recursion limit to nested proxies, instead of overflowing the native stack.
+- `fix/binding-pattern-commas` ([#5838](https://github.com/boa-dev/boa/issues/5838)): require commas
+  between the elements of binding patterns.
+- `fix/link-error-in-module-cycle` ([#5830](https://github.com/boa-dev/boa/issues/5830)): don't panic
+  when linking fails within a module cycle.
+- `fix/labelled-break-iterators` and `fix/destructuring-exhausted-iterator`
+  ([#5671](https://github.com/boa-dev/boa/issues/5671)): close the iterators that a labelled `break`
+  leaves, and don't advance an exhausted iterator when destructuring.
 
 Upstream pull requests #5638, #5660, #5661, #5675 and #5684 address the crashes of the first and third in other ways.
 

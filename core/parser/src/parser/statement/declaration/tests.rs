@@ -1,6 +1,5 @@
 use crate::parser::tests::{check_invalid_script, check_module_parser, check_script_parser};
 use crate::{Parser, Source};
-use boa_ast::scope::Scope;
 use boa_ast::{
     Declaration, LinearPosition, LinearSpan, ModuleItem, Span, Statement, StatementList,
     StatementListItem,
@@ -1479,7 +1478,10 @@ fn binding_patterns_allow_trailing_commas_and_elisions() {
     ] {
         let source = format!("let {pattern} = x;");
         Parser::new(Source::from_bytes(&source))
-            .parse_script(&Scope::new_global(), &mut Interner::default())
+            .parse_script(
+                &boa_ast::scope::Scope::new_global(),
+                &mut Interner::default(),
+            )
             .unwrap_or_else(|error| panic!("{source}: {error}"));
     }
 }
