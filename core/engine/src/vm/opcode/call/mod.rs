@@ -601,14 +601,20 @@ impl ImportCall {
         };
 
         // 8. Perform HostLoadImportedModule(referrer, specifierString, empty, promiseCapability).
-        let job = NativeAsyncJob::with_realm(
-            async move |context| {
-                load_dyn_import(referrer, request, cap, phase, context).await?;
-                Ok(JsValue::undefined())
-            },
-            context.realm().clone(),
-        );
-        context.enqueue_job(job.into());
+        let job = {
+            let (referrer, request) = (referrer.clone(), request.clone());
+            NativeAsyncJob::with_realm(
+                async move |context| {
+                    load_dyn_import(referrer, request, cap, phase, context).await?;
+                    Ok(JsValue::undefined())
+                },
+                context.realm().clone(),
+            )
+        };
+        let loader = context.module_loader();
+        if let Some(job) = loader.start_dynamic_import(&referrer, &request, job, context) {
+            context.enqueue_job(job.into());
+        }
 
         // 9. Return promiseCapability.[[Promise]].
         context.vm.set_register(specifier_op.into(), promise.into());

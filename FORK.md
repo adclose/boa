@@ -29,7 +29,7 @@ Each is on its own branch, ready to propose upstream:
 - `fix/inline-cache-accessor`: don't panic, or call the wrong object, on the second access of a
   property whose getter or setter has replaced it.
 - `feat/module-requests`: `Module::requests()` tells a host which modules one imports, so that it can
-  load all of them at the same time.
+  load all of them at the same time. `ModuleLoader::start_dynamic_import()` lets it delay an `import()`.
 - `feat/webassembly` ([#4379](https://github.com/boa-dev/boa/issues/4379)): the `WebAssembly`
   namespace, as `WebAssemblyExtension` of `boa_runtime` with the feature `wasm`. It runs modules
   with the interpreter [wasmi](https://github.com/wasmi-labs/wasmi). Not supported: shared memories,

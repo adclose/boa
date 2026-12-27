@@ -1013,3 +1013,60 @@ fn requests() {
         .collect();
     assert_eq!(specifiers, ["./a.js", "./b.js", "./c.js"]);
 }
+
+/// A loader can hold back an `import()`, which leaves other jobs alone.
+#[test]
+fn delayed_dynamic_import() {
+    use crate::job::NativeAsyncJob;
+    use boa_parser::Source;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[derive(Default)]
+    struct Loader(RefCell<Vec<NativeAsyncJob>>);
+
+    impl ModuleLoader for Loader {
+        #[allow(clippy::unused_async, reason = "the trait needs it to be async")]
+        #[allow(clippy::unused_async_trait_impl, reason = "as above")]
+        async fn load_imported_module(
+            self: Rc<Self>,
+            _: Referrer,
+            _: ModuleRequest,
+            context: &RefCell<&mut Context>,
+        ) -> JsResult<Module> {
+            let code = Source::from_bytes("export const a = 'loaded'");
+            Module::parse(code, None, &mut context.borrow_mut())
+        }
+
+        fn start_dynamic_import(
+            self: Rc<Self>,
+            _: &Referrer,
+            request: &ModuleRequest,
+            job: NativeAsyncJob,
+            _: &mut Context,
+        ) -> Option<NativeAsyncJob> {
+            assert_eq!(request.specifier(), &js_string!("a.js"));
+            self.0.borrow_mut().push(job);
+            None
+        }
+    }
+
+    let loader = Rc::new(Loader::default());
+    let mut context = Context::builder()
+        .module_loader(loader.clone())
+        .build()
+        .unwrap();
+    let mut eval = |code| {
+        let value = context.eval(Source::from_bytes(code)).unwrap();
+        context.run_jobs().unwrap();
+        value.display().to_string()
+    };
+    eval(
+        "let out = ''; import('a.js').then((m) => out += m.a); Promise.resolve().then(() => out += 'first ');",
+    );
+    assert_eq!(eval("out"), "\"first \"");
+    let job = loader.0.borrow_mut().pop().unwrap();
+    context.enqueue_job(job.into());
+    context.run_jobs().unwrap();
+    let out = context.eval(Source::from_bytes("out")).unwrap();
+    assert_eq!(out.display().to_string(), "\"first loaded\"");
+}

@@ -9,6 +9,7 @@ use rustc_hash::FxHashMap;
 use boa_gc::GcRefCell;
 use boa_parser::Source;
 
+use crate::job::NativeAsyncJob;
 use crate::script::Script;
 use crate::{
     Context, JsError, JsNativeError, JsResult, JsString, js_error, js_string, object::JsObject,
@@ -175,6 +176,26 @@ pub trait ModuleLoader: Any {
         request: ModuleRequest,
         context: &RefCell<&mut Context>,
     ) -> JsResult<Module>;
+
+    /// Hook that is called when a script evaluates `import()`, before anything is loaded.
+    ///
+    /// Running `job` loads the module with [`load_imported_module`][Self::load_imported_module]
+    /// and settles the promise that `import()` has returned. The default implementation returns
+    /// it, so that this happens along with the other pending jobs.
+    ///
+    /// A host whose executor can't wait for a module without blocking may keep `job` and return
+    /// `None`. It then has to [enqueue][Context::enqueue_job] the job once the module is
+    /// available.
+    #[allow(unused_variables, reason = "this should be overridden by implementors")]
+    fn start_dynamic_import(
+        self: Rc<Self>,
+        referrer: &Referrer,
+        request: &ModuleRequest,
+        job: NativeAsyncJob,
+        context: &mut Context,
+    ) -> Option<NativeAsyncJob> {
+        Some(job)
+    }
 
     /// Host hooks [`HostGetImportMetaProperties ( moduleRecord )`][meta] and
     /// [`HostFinalizeImportMeta ( importMeta, moduleRecord )`][final].
