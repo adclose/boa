@@ -1,5 +1,6 @@
 use crate::parser::tests::{check_invalid_script, check_module_parser, check_script_parser};
 use crate::{Parser, Source};
+use boa_ast::scope::Scope;
 use boa_ast::{
     Declaration, LinearPosition, LinearSpan, ModuleItem, Span, Statement, StatementList,
     StatementListItem,
