@@ -161,6 +161,8 @@ pub use boa_wintertc::encoding as text;
 #[cfg(feature = "url")]
 #[doc(inline)]
 pub use boa_wintertc::url;
+#[cfg(feature = "wasm")]
+pub mod wasm;
 
 #[cfg(feature = "process")]
 use crate::extensions::ProcessExtension;

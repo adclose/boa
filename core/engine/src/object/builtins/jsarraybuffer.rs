@@ -1,14 +1,17 @@
 //! A Rust API wrapper for Boa's `ArrayBuffer` Builtin ECMAScript Object
 use crate::{
     Context, JsResult, JsValue,
-    builtins::array_buffer::ArrayBuffer,
+    builtins::array_buffer::{ArrayBuffer, ExternalBytes},
     context::intrinsics::StandardConstructors,
     error::JsNativeError,
     object::{JsObject, internal_methods::get_prototype_from_constructor},
     value::TryFromJs,
 };
 use boa_gc::{Finalize, GcRef, GcRefMut, Trace};
+use std::any::Any;
 use std::ops::Deref;
+use std::ptr::NonNull;
+use std::rc::Rc;
 
 #[doc(inline)]
 pub use crate::builtins::array_buffer::AlignedVec;
@@ -141,6 +144,52 @@ impl JsArrayBuffer {
             .data_mut()
             .set_max_byte_length(max_byte_len);
         self
+    }
+
+    /// Create an array buffer that gives access to memory that belongs to something else, such
+    /// as a `WebAssembly` memory. It can only be detached with `detach_key`.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must be valid for reads and writes of `len` initialized bytes and aligned to 8
+    /// bytes, for as long as `owner` exists. From the time it is passed to this, or to
+    /// [`Self::set_external`], the bytes may only be accessed through the buffer, until either
+    /// the next call of the latter, or until nothing can use the buffer any more.
+    ///
+    #[must_use]
+    pub unsafe fn from_external(
+        ptr: NonNull<u8>,
+        len: usize,
+        owner: Rc<dyn Any>,
+        detach_key: JsValue,
+        context: &mut Context,
+    ) -> Self {
+        debug_assert!(ptr.cast::<u64>().is_aligned());
+        // SAFETY: Guaranteed by the caller.
+        let data = unsafe { ExternalBytes::new(ptr, len, owner) };
+        let prototype = context
+            .intrinsics()
+            .constructors()
+            .array_buffer()
+            .prototype();
+        let object = JsObject::new(
+            context.root_shape(),
+            prototype,
+            ArrayBuffer::from_external(data, detach_key),
+        );
+        Self { inner: object }
+    }
+
+    /// Update the memory of a buffer made by [`Self::from_external`], or detach it if there is
+    /// none any more.
+    ///
+    /// # Safety
+    ///
+    /// See [`Self::from_external`].
+    pub unsafe fn set_external(&self, memory: Option<(NonNull<u8>, usize, Rc<dyn Any>)>) {
+        // SAFETY: Guaranteed by the caller.
+        let data = memory.map(|(ptr, len, owner)| unsafe { ExternalBytes::new(ptr, len, owner) });
+        self.inner.borrow_mut().data_mut().set_external(data);
     }
 
     /// Create a [`JsArrayBuffer`] from a [`JsObject`], if the object is not an array buffer throw a `TypeError`.

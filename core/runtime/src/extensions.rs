@@ -171,3 +171,15 @@ macro_rules! decl_runtime_ext_tuple {
 
 // Implement RuntimeExtension for all tuples up to 12.
 decl_runtime_ext_tuple!(a: A, b: B, c: C, d: D, e: E, f: F, g: G, h: H, i: I, j: J, k: K, l: L);
+
+/// Register the `WebAssembly` namespace.
+#[cfg(feature = "wasm")]
+#[derive(Copy, Clone, Debug)]
+pub struct WebAssemblyExtension;
+
+#[cfg(feature = "wasm")]
+impl RuntimeExtension for WebAssemblyExtension {
+    fn register(self, _realm: Option<Realm>, context: &mut Context) -> JsResult<()> {
+        crate::wasm::register(context)
+    }
+}
