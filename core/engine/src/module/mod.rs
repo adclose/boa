@@ -745,6 +745,19 @@ impl Module {
         Ok(func.typed())
     }
 
+    /// The modules that this one statically imports, without those that they import themselves.
+    ///
+    /// With this, a host can load all modules of a graph before it evaluates the first one.
+    /// Synthetic modules have no requests.
+    #[must_use]
+    pub fn requests(&self) -> Vec<ModuleRequest> {
+        self.kind()
+            .as_source_text()
+            .map_or_else(Vec::new, |module| {
+                module.requested_modules().iter().cloned().collect()
+            })
+    }
+
     /// Returns the path of the module, if it was created from a file or assigned.
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
@@ -978,4 +991,25 @@ fn test_module_request_attribute_sorting() {
     assert_eq!(request1, request2);
     assert_eq!(request1.attributes()[0].key(), &js_string!("key1"));
     assert_eq!(request1.attributes()[1].key(), &js_string!("key2"));
+}
+
+#[test]
+fn requests() {
+    use boa_parser::Source;
+
+    let mut context = Context::default();
+    let code = r#"
+        import a, { b } from "./a.js";
+        import "./b.js";
+        export * from "./c.js";
+        import * as again from "./a.js";
+        import("./later.js");
+    "#;
+    let module = Module::parse(Source::from_bytes(code), None, &mut context).unwrap();
+    let requests = module.requests();
+    let specifiers: Vec<_> = requests
+        .iter()
+        .map(|request| request.specifier().to_std_string_escaped())
+        .collect();
+    assert_eq!(specifiers, ["./a.js", "./b.js", "./c.js"]);
 }

@@ -2035,6 +2035,13 @@ impl SourceTextModule {
         }
     }
 
+    /// Gets the modules that this module imports.
+    pub(crate) fn requested_modules(
+        &self,
+    ) -> &IndexSet<super::ModuleRequest, BuildHasherDefault<FxHasher>> {
+        &self.code.requested_modules
+    }
+
     /// Gets the loaded modules of this module.
     pub(crate) fn loaded_modules(&self) -> &GcRefCell<FxHashMap<super::ModuleRequest, Module>> {
         &self.loaded_modules
