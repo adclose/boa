@@ -503,3 +503,43 @@ fn prototype_property_redefined_after_cached_load() {
         TestAction::assert_eq("get(o)", 3),
     ]);
 }
+
+#[test]
+fn accessor_redefines_its_property() {
+    run_test_actions([
+        TestAction::run(
+            r#"
+                function memoize(object, key) {
+                    Object.defineProperty(object, key, {
+                        get() {
+                            const value = { value: 1 };
+                            Object.defineProperty(object, key, { value, configurable: true });
+                            return value;
+                        },
+                        set(value) {
+                            Object.defineProperty(object, key, { value, writable: true });
+                        },
+                        configurable: true,
+                    });
+                    return object;
+                }
+                function get(object) { return object.x; }
+                function set(object, value) { object.x = value; }
+            "#,
+        ),
+        TestAction::run("var own = memoize({}, 'x'); get(own);"),
+        TestAction::assert_eq("get(own).value", 1),
+        TestAction::run("var p = memoize({}, 'x'); var o = Object.create(p); get(o);"),
+        TestAction::assert_eq("get(o).value", 1),
+        TestAction::run("own = memoize({}, 'x'); set(own, { value: 2 }); set(own, { value: 3 });"),
+        TestAction::assert_eq("own.x.value", 3),
+        TestAction::run(
+            r#"
+                memoize(globalThis, "x");
+                function getGlobal() { return x; }
+                getGlobal();
+            "#,
+        ),
+        TestAction::assert_eq("getGlobal().value", 1),
+    ]);
+}
