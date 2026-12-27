@@ -23,11 +23,13 @@ reqwest = { workspace = true, optional = true }
 rustc-hash = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
+wasmi = { workspace = true, optional = true }
 
 [dev-dependencies]
 indoc.workspace = true
 rstest.workspace = true
 textwrap.workspace = true
+wat = "1"
 temp-env.workspace = true
 
 [lints]
@@ -46,7 +48,7 @@ default = [
     "url",
 ]
 
-all = ["default", "reqwest-blocking"]
+all = ["default", "reqwest-blocking", "wasm"]
 url = ["boa_wintertc/url"]
 fetch = [
     "dep:url",
@@ -57,5 +59,7 @@ fetch = [
 ]
 reqwest-blocking = ["dep:reqwest", "reqwest/blocking"]
 process = []
+# The `WebAssembly` namespace
+wasm = ["dep:wasmi"]
 annex-b = ["boa_engine/annex-b"]
 test262 = ["dep:bus"]

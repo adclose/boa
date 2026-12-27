@@ -835,6 +835,8 @@ fn add_runtime(printer: SharedExternalPrinterLogger, context: &mut Context) {
             boa_runtime::extensions::FetchExtension(
                 boa_runtime::fetch::BlockingReqwestFetcher::default(),
             ),
+            #[cfg(feature = "wasm")]
+            boa_runtime::extensions::WebAssemblyExtension,
         ),
         None,
         context,
