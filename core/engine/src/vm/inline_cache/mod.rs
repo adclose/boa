@@ -75,11 +75,29 @@ impl InlineCache {
             return;
         }
 
+        let key = self.name.clone().into();
+        let is_current = |current: Option<Slot>| {
+            current.is_some_and(|current| {
+                current.index == slot.index
+                    && current.attributes == slot.attributes & !SlotAttributes::INLINE_CACHE_BITS
+            })
+        };
+
+        // An accessor may have changed the property that it belongs to, so that `slot` doesn't
+        // describe it any more. Memoizing getters do that.
         let prototype_shape = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-            shape
-                .prototype()
-                .map(|prototype| prototype.borrow().shape().into())
+            let Some(prototype) = shape.prototype() else {
+                return;
+            };
+            let prototype = prototype.borrow();
+            if shape.lookup(&key).is_some() || !is_current(prototype.shape().lookup(&key)) {
+                return;
+            }
+            Some(prototype.shape().into())
         } else {
+            if !is_current(shape.lookup(&key)) {
+                return;
+            }
             None
         };
 
