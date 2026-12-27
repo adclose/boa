@@ -9,6 +9,7 @@
 //! [spec]: https://tc39.es/ecma262/#sec-regexp-constructor
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/RegExp
 
+use crate::object::IndexedProperties;
 use crate::{
     Context, JsArgs, JsData, JsResult, JsString,
     builtins::{BuiltInObject, array::Array, string},
@@ -28,9 +29,11 @@ use crate::{
 use boa_gc::{Finalize, Trace};
 use boa_macros::{js_str, utf16};
 use boa_parser::lexer::regex::RegExpFlags;
-use regress::{Flags, Range, Regex};
+use boa_string::JsStr;
+use regress::{Flags, Match, Range, Regex};
 use std::rc::Rc;
 use std::str::FromStr;
+use thin_vec::ThinVec;
 
 use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
 
@@ -54,6 +57,102 @@ pub struct RegExp {
     original_flags: JsString,
 }
 
+/// The getters of `RegExp.prototype` that `flags` depends on, and itself
+const FLAG_GETTERS: [&str; 9] = [
+    "flags",
+    "hasIndices",
+    "global",
+    "ignoreCase",
+    "multiline",
+    "dotAll",
+    "unicode",
+    "unicodeSets",
+    "sticky",
+];
+
+/// What to replace the matches of a regexp with
+enum CallableOrString {
+    FunctionalReplace(JsObject),
+    ReplaceValue(JsString),
+}
+
+/// What is needed to execute a [`RegExp`], which doesn't change if it is recompiled
+#[allow(clippy::struct_excessive_bools)]
+struct Program {
+    matcher: Rc<Regex>,
+    global: bool,
+    sticky: bool,
+    has_indices: bool,
+    full_unicode: bool,
+}
+
+impl Program {
+    fn of(regexp: &JsObject<RegExp>) -> Self {
+        let regexp = regexp.borrow();
+        let regexp = regexp.data();
+        let flags = regexp.flags;
+        Self {
+            matcher: regexp.matcher.clone(),
+            global: flags.contains(RegExpFlags::GLOBAL),
+            sticky: flags.contains(RegExpFlags::STICKY),
+            has_indices: flags.contains(RegExpFlags::HAS_INDICES),
+            full_unicode: flags.intersects(RegExpFlags::UNICODE | RegExpFlags::UNICODE_SETS),
+        }
+    }
+
+    /// The match at `from` if the regexp is sticky, or else the first one from there on.
+    fn find(&self, input: &JsString, from: usize) -> Option<Match> {
+        let matcher = &self.matcher;
+        match (input.as_str().variant(), self.full_unicode, self.sticky) {
+            (JsStrVariant::Latin1(input), _, false) => matcher.find_from_latin1(input, from).next(),
+            (JsStrVariant::Latin1(input), _, true) => matcher.match_at_latin1(input, from),
+            (JsStrVariant::Utf16(input), false, false) => {
+                matcher.find_from_ucs2(input, from).next()
+            }
+            (JsStrVariant::Utf16(input), false, true) => matcher.match_at_ucs2(input, from),
+            (JsStrVariant::Utf16(input), true, false) => {
+                matcher.find_from_utf16(input, from).next()
+            }
+            (JsStrVariant::Utf16(input), true, true) => matcher.match_at_utf16(input, from),
+        }
+    }
+}
+
+/// A string that is put together from pieces, in Latin-1 as long as all of them are
+enum StringPieces {
+    Latin1(Vec<u8>),
+    Utf16(Vec<u16>),
+}
+
+impl StringPieces {
+    fn new(capacity: usize) -> Self {
+        Self::Latin1(Vec::with_capacity(capacity))
+    }
+
+    fn push(&mut self, piece: JsStr<'_>) {
+        match (&mut *self, piece.variant()) {
+            (Self::Latin1(units), JsStrVariant::Latin1(piece)) => units.extend_from_slice(piece),
+            (Self::Utf16(units), JsStrVariant::Latin1(piece)) => {
+                units.extend(piece.iter().copied().map(u16::from));
+            }
+            (Self::Utf16(units), JsStrVariant::Utf16(piece)) => units.extend_from_slice(piece),
+            (Self::Latin1(units), JsStrVariant::Utf16(piece)) => {
+                let mut wide = Vec::with_capacity(units.capacity());
+                wide.extend(units.iter().copied().map(u16::from));
+                wide.extend_from_slice(piece);
+                *self = Self::Utf16(wide);
+            }
+        }
+    }
+
+    fn build(self) -> JsString {
+        match self {
+            Self::Latin1(units) => JsStr::latin1(&units).into(),
+            Self::Utf16(units) => units.as_slice().into(),
+        }
+    }
+}
+
 impl RegExp {
     /// Returns the original source string of the regex (e.g. `"regex-test"`).
     pub(crate) fn original_source(&self) -> &JsString {
@@ -74,31 +173,38 @@ impl IntrinsicObject for RegExp {
 
         let flag_attributes = Attribute::CONFIGURABLE | Attribute::NON_ENUMERABLE;
 
-        let get_has_indices = BuiltInBuilder::callable(realm, Self::get_has_indices)
+        let flag_getter = |name: &str, function| {
+            let index = FLAG_GETTERS.iter().position(|getter| *getter == name);
+            let index = index.expect("this is one of the getters");
+            let getters = realm.intrinsics().objects().regexp_prototype_flag_getters();
+            BuiltInBuilder::callable_with_object(realm, getters[index].clone().into(), function)
+        };
+
+        let get_has_indices = flag_getter("hasIndices", Self::get_has_indices)
             .name(js_string!("get hasIndices"))
             .build();
-        let get_global = BuiltInBuilder::callable(realm, Self::get_global)
+        let get_global = flag_getter("global", Self::get_global)
             .name(js_string!("get global"))
             .build();
-        let get_ignore_case = BuiltInBuilder::callable(realm, Self::get_ignore_case)
+        let get_ignore_case = flag_getter("ignoreCase", Self::get_ignore_case)
             .name(js_string!("get ignoreCase"))
             .build();
-        let get_multiline = BuiltInBuilder::callable(realm, Self::get_multiline)
+        let get_multiline = flag_getter("multiline", Self::get_multiline)
             .name(js_string!("get multiline"))
             .build();
-        let get_dot_all = BuiltInBuilder::callable(realm, Self::get_dot_all)
+        let get_dot_all = flag_getter("dotAll", Self::get_dot_all)
             .name(js_string!("get dotAll"))
             .build();
-        let get_unicode = BuiltInBuilder::callable(realm, Self::get_unicode)
+        let get_unicode = flag_getter("unicode", Self::get_unicode)
             .name(js_string!("get unicode"))
             .build();
-        let get_unicode_sets = BuiltInBuilder::callable(realm, Self::get_unicode_sets)
+        let get_unicode_sets = flag_getter("unicodeSets", Self::get_unicode_sets)
             .name(js_string!("get unicodeSets"))
             .build();
-        let get_sticky = BuiltInBuilder::callable(realm, Self::get_sticky)
+        let get_sticky = flag_getter("sticky", Self::get_sticky)
             .name(js_string!("get sticky"))
             .build();
-        let get_flags = BuiltInBuilder::callable(realm, Self::get_flags)
+        let get_flags = flag_getter("flags", Self::get_flags)
             .name(js_string!("get flags"))
             .build();
         let get_source = BuiltInBuilder::callable(realm, Self::get_source)
@@ -1034,6 +1140,12 @@ impl RegExp {
             .unwrap_or_default()
             .to_string(context)?;
 
+        // NOTE: This doesn't need the array that `exec` creates.
+        if let Some(program) = Self::program_with_builtin_exec(&this, context) {
+            let r = Self::builtin_exec_match(&this, &program, &arg_str, context)?;
+            return Ok(JsValue::new(r.is_some()));
+        }
+
         // 4. Let match be ? RegExpExec(R, string).
         let m = Self::abstract_exec(&this, arg_str, context)?;
 
@@ -1125,14 +1237,18 @@ impl RegExp {
         input: &JsString,
         context: &mut Context,
     ) -> JsResult<Option<JsObject>> {
-        // Clone only the cheap `Rc` matcher and flags; the compiled program is shared.
-        let (matcher, original_flags) = {
-            let borrowed = this.borrow();
-            let data = borrowed.data();
-            (data.matcher.clone(), data.original_flags.clone())
-        };
-        let this = this.upcast();
+        let program = Program::of(&this);
+        let r = Self::builtin_exec_match(&this.upcast(), &program, input, context)?;
+        Ok(r.map(|r| Self::match_result(&r, input, program.has_indices, context)))
+    }
 
+    /// Steps 1 to 16 of `RegExpBuiltinExec`, which find the match and update `lastIndex`
+    fn builtin_exec_match(
+        this: &JsObject,
+        program: &Program,
+        input: &JsString,
+        context: &mut Context,
+    ) -> JsResult<Option<Match>> {
         // 1. Let length be the length of S.
         let length = input.len() as u64;
 
@@ -1142,245 +1258,187 @@ impl RegExp {
             .to_length(context)?;
 
         // 3. Let flags be R.[[OriginalFlags]].
-        let flags = &original_flags;
-
         // 4. If flags contains "g", let global be true; else let global be false.
-        let global = flags.contains(b'g');
-
         // 5. If flags contains "y", let sticky be true; else let sticky be false.
-        let sticky = flags.contains(b'y');
-
         // 6. If flags contains "d", let hasIndices be true; else let hasIndices be false.
-        let has_indices = flags.contains(b'd');
+        // 8. Let matcher be R.[[RegExpMatcher]].
+        // 9. If flags contains "u" or flags contains "v", let fullUnicode be true; else let fullUnicode be false.
+        let uses_last_index = program.global || program.sticky;
 
         // 7. If global is false and sticky is false, set lastIndex to 0.
-        if !global && !sticky {
+        if !uses_last_index {
             last_index = 0;
         }
 
-        // 8. Let matcher be R.[[RegExpMatcher]].
-        // 9. If flags contains "u" or flags contains "v", let fullUnicode be true; else let fullUnicode be false.
-        let full_unicode = flags.contains(b'u') || flags.contains(b'v');
-
-        // NOTE: The following steps are take care of by regress:
-        //
-        // SKIP: 10. Let matchSucceeded be false.
-        // SKIP: 11. If fullUnicode is true, let input be StringToCodePoints(S). Otherwise, let input be a List whose elements are the code units that are the elements of S.
-        // SKIP: 12. NOTE: Each element of input is considered to be a character.
-        // SKIP: 13. Repeat, while matchSucceeded is false,
-
-        // 13.a. If lastIndex > length, then
-        if last_index > length {
-            // i. If global is true or sticky is true, then
-            if global || sticky {
-                // 1. Perform ? Set(R, "lastIndex", +0𝔽, true).
+        // 10. Let matchSucceeded be false.
+        // 11. If fullUnicode is true, let input be StringToCodePoints(S). Otherwise, let input be a List whose elements are the code units that are the elements of S.
+        // 12. NOTE: Each element of input is considered to be a character.
+        // 13. Repeat, while matchSucceeded is false,
+        //     a. If lastIndex > length, then
+        //         i. If global is true or sticky is true, then
+        //             1. Perform ? Set(R, "lastIndex", +0𝔽, true).
+        //         ii. Return null.
+        //     b. Let inputIndex be the index into input of the character that was obtained from element lastIndex of S.
+        //     c. Let r be matcher(input, inputIndex).
+        //     d. If r is failure, then
+        //         i. If sticky is true, then
+        //             1. Perform ? Set(R, "lastIndex", +0𝔽, true).
+        //             2. Return null.
+        //         ii. Set lastIndex to AdvanceStringIndex(S, lastIndex, fullUnicode).
+        let r = if last_index > length {
+            None
+        } else {
+            program.find(input, last_index as usize)
+        };
+        let Some(r) = r else {
+            if uses_last_index {
                 this.set(js_string!("lastIndex"), 0, true, context)?;
             }
-
-            // ii. Return null.
-            return Ok(None);
-        }
-
-        // 13.b. Let inputIndex be the index into input of the character that was obtained from element lastIndex of S.
-        // 13.c. Let r be matcher(input, inputIndex).
-        let r = Self::find_from(&matcher, input, last_index as usize, full_unicode);
-
-        let Some(match_value) = r else {
-            // d. If r is failure, then
-            //
-            // NOTE: Merged the following steps (since we no longer have a loop):
-            //       13.d.i. If sticky is true, then
-            //       13.a.i. If global is true or sticky is true, then
-            if global || sticky {
-                // 1. Perform ? Set(R, "lastIndex", +0𝔽, true).
-                this.set(js_string!("lastIndex"), 0, true, context)?;
-            }
-
-            // MOVE: ii. Set lastIndex to AdvanceStringIndex(S, lastIndex, fullUnicode).
-            // NOTE: Handled within the regress matches iterator, see below for last_index assignment.
-
-            // NOTE: Merged  and  steps:
-            //       13.a.ii.  Return null.
-            //       13.d.i.2. Return null.
             return Ok(None);
         };
-
-        // e. Else
-        // SKIP: i. Assert: r is a MatchState.
-        // SKIP: ii. Set matchSucceeded to true.
-
-        // NOTE: regress currently doesn't support the sticky flag so we have to emulate it.
-        if sticky && match_value.start() != last_index as usize {
-            // 1. Perform ? Set(R, "lastIndex", +0𝔽, true).
-            this.set(js_string!("lastIndex"), 0, true, context)?;
-
-            // 2. Return null.
-            return Ok(None);
-        }
-
-        // 13.d.ii. Set lastIndex to AdvanceStringIndex(S, lastIndex, fullUnicode).
-        // NOTE: Calculation of last_index is done in regress.
-        last_index = match_value.start() as u64;
 
         // 14. Let e be r's endIndex value.
         // 15. If fullUnicode is true, set e to GetStringIndex(S, e).
-        // NOTE: Step 15 is already taken care of by regress.
-        let e = match_value.end();
-
         // 16. If global is true or sticky is true, then
-        if global || sticky {
+        if uses_last_index {
             // a. Perform ? Set(R, "lastIndex", 𝔽(e), true).
-            this.set(js_string!("lastIndex"), e, true, context)?;
+            this.set(js_string!("lastIndex"), r.end(), true, context)?;
         }
+        Ok(Some(r))
+    }
 
-        // 17. Let n be the number of elements in r's captures List.
-        let n = match_value.captures.len() as u64;
-        // 18. Assert: n = R.[[RegExpRecord]].[[CapturingGroupsCount]].
-        // 19. Assert: n < 232 - 1.
-        debug_assert!(n < (1u64 << 32) - 1);
+    /// Steps 17 to 35 of `RegExpBuiltinExec`, which create the array for a match
+    ///
+    /// The array is new, so that defining its properties can neither fail nor be observed.
+    fn match_result(
+        r: &Match,
+        input: &JsString,
+        has_indices: bool,
+        context: &mut Context,
+    ) -> JsObject {
+        let captured_value = |range: Option<Range>| {
+            range.map_or_else(JsValue::undefined, |r| input.get_expect(r).into())
+        };
+
+        // 28. Let matchedSubstr be GetMatchString(S, match).
+        // 29. Perform ! CreateDataPropertyOrThrow(A, "0", matchedSubstr).
+        // 33. For each integer i such that 1 ≤ i ≤ n, in ascending order, do
+        //     d. Perform ! CreateDataPropertyOrThrow(A, ! ToString(𝔽(i)), capturedValue).
+        let elements: ThinVec<_> = r.groups().map(captured_value).collect();
+
+        // 30. If R contains any GroupName, then
+        //     a. Let groups be OrdinaryObjectCreate(null).
+        // 31. Else,
+        //     a. Let groups be undefined.
+        let groups = Self::groups_object(r, context, |range, _| captured_value(range));
 
         // 20. Let A be ! ArrayCreate(n + 1).
         // 21. Assert: The mathematical value of A's "length" property is n + 1.
-        let a = Array::array_create(n + 1, None, context)?;
-
         // 22. Perform ! CreateDataPropertyOrThrow(A, "index", 𝔽(lastIndex)).
-        a.create_data_property_or_throw(js_string!("index"), last_index, context)?;
-
         // 23. Perform ! CreateDataPropertyOrThrow(A, "input", S).
-        a.create_data_property_or_throw(js_string!("input"), input.clone(), context)?;
-
-        // 24. Let match be the Match Record { [[StartIndex]]: lastIndex, [[EndIndex]]: e }.
-        // Immediately convert it to an array according to 22.2.7.7 GetMatchIndexPair(S, match)
-        // 1. Assert: match.[[StartIndex]] ≤ match.[[EndIndex]] ≤ the length of S.
-        // 2. Return CreateArrayFromList(« 𝔽(match.[[StartIndex]]), 𝔽(match.[[EndIndex]]) »).
-        let match_record = Array::create_array_from_list(
-            [match_value.start().into(), match_value.end().into()],
-            context,
-        );
-
-        // 25. Let indices be a new empty List.
-        let indices = Array::array_create(n + 1, None, context)?;
-
-        // 27. Append match to indices.
-        indices.create_data_property_or_throw(0, match_record, context)?;
-
-        // 28. Let matchedSubstr be GetMatchString(S, match).
-        let matched_substr = input.get_expect((last_index as usize)..(e));
-
-        // 29. Perform ! CreateDataPropertyOrThrow(A, "0", matchedSubstr).
-        a.create_data_property_or_throw(0, matched_substr, context)?;
-
-        let named_groups = match_value
-            .named_groups()
-            .collect::<Vec<(&str, Option<Range>)>>();
-
-        // Combines:
-        // 26. Let groupNames be a new empty List.
-        // 30. If R contains any GroupName, then
-        // 31. Else,
-        // 33. For each integer i such that 1 ≤ i ≤ n, in ascending order, do
-        #[allow(clippy::if_not_else)]
-        let (groups, group_names) = if !named_groups.clone().is_empty() {
-            // a. Let groups be OrdinaryObjectCreate(null).
-            let groups = JsObject::with_null_proto();
-            let group_names = JsObject::with_null_proto();
-
-            // e. If the ith capture of R was defined with a GroupName, then
-            // i. Let s be the CapturingGroupName of that GroupName.
-            // ii. Perform ! CreateDataPropertyOrThrow(groups, s, capturedValue).
-            // iii. Append s to groupNames.
-            for (name, range) in named_groups {
-                let name = js_string!(name);
-                if let Some(range) = range {
-                    let value = input.get_expect(range.clone());
-
-                    groups.create_data_property_or_throw(name.clone(), value, context)?;
-
-                    // 22.2.7.8 MakeMatchIndicesIndexPairArray ( S, indices, groupNames, hasGroups )
-                    // a. Let matchIndices be indices[i].
-                    // b. If matchIndices is not undefined, then
-                    // i. Let matchIndexPair be GetMatchIndexPair(S, matchIndices).
-                    // d. Perform ! CreateDataPropertyOrThrow(A, ! ToString(𝔽(i)), matchIndexPair).
-                    group_names.create_data_property_or_throw(
-                        name.clone(),
-                        Array::create_array_from_list(
-                            [range.start.into(), range.end.into()],
-                            context,
-                        ),
-                        context,
-                    )?;
-                } else {
-                    groups.create_data_property_or_throw(
-                        name.clone(),
-                        JsValue::undefined(),
-                        context,
-                    )?;
-
-                    // 22.2.7.8 MakeMatchIndicesIndexPairArray ( S, indices, groupNames, hasGroups )
-                    // c. Else,
-                    // i. Let matchIndexPair be undefined.
-                    // d. Perform ! CreateDataPropertyOrThrow(A, ! ToString(𝔽(i)), matchIndexPair).
-                    group_names.create_data_property_or_throw(
-                        name,
-                        JsValue::undefined(),
-                        context,
-                    )?;
-                }
-            }
-
-            (groups.into(), group_names.into())
-        } else {
-            // a. Let groups be undefined.
-            (JsValue::undefined(), JsValue::undefined())
-        };
-
-        // 22.2.7.8 MakeMatchIndicesIndexPairArray ( S, indices, groupNames, hasGroups )
-        // 8. Perform ! CreateDataPropertyOrThrow(A, "groups", groups).
-        indices.create_data_property_or_throw(js_string!("groups"), group_names, context)?;
-
         // 32. Perform ! CreateDataPropertyOrThrow(A, "groups", groups).
-        a.create_data_property_or_throw(js_string!("groups"), groups, context)?;
-
-        // 27. For each integer i such that i ≥ 1 and i ≤ n, in ascending order, do
-        for i in 1..=n {
-            // a. Let captureI be ith element of r's captures List.
-            let capture = match_value.group(i as usize);
-
-            // b. If captureI is undefined, let capturedValue be undefined.
-            // c. Else if fullUnicode is true, then
-            // d. Else,
-            let captured_value = capture.clone().map_or_else(JsValue::undefined, |range| {
-                js_string!(input.get_expect(range)).into()
-            });
-
-            // e. Perform ! CreateDataPropertyOrThrow(A, ! ToString(𝔽(i)), capturedValue).
-            a.create_data_property_or_throw(i, captured_value.clone(), context)?;
-
-            // 22.2.7.8 MakeMatchIndicesIndexPairArray ( S, indices, groupNames, hasGroups )
-            if has_indices {
-                // b. If matchIndices is not undefined, then
-                // i. Let matchIndexPair be GetMatchIndexPair(S, matchIndices).
-                // c. Else,
-                // i. Let matchIndexPair be undefined.
-                let indices_range = capture.map_or_else(JsValue::undefined, |range| {
-                    Array::create_array_from_list([range.start.into(), range.end.into()], context)
-                        .into()
-                });
-
-                // d. Perform ! CreateDataPropertyOrThrow(A, ! ToString(𝔽(i)), matchIndexPair).
-                indices.create_data_property_or_throw(i, indices_range, context)?;
-            }
-        }
+        let a = context
+            .intrinsics()
+            .templates()
+            .regexp_match()
+            .create_with_indexed_properties(
+                Array,
+                vec![
+                    JsValue::new(elements.len()),
+                    JsValue::new(r.start()),
+                    input.clone().into(),
+                    groups,
+                ],
+                IndexedProperties::from_dense_js_value(elements),
+            );
 
         // 34. If hasIndices is true, then
-        // a. Let indicesArray be MakeMatchIndicesIndexPairArray(S, indices, groupNames, hasGroups).
-        // b. Perform ! CreateDataPropertyOrThrow(A, "indices", indicesArray).
         if has_indices {
-            a.create_data_property_or_throw(js_string!("indices"), indices, context)?;
+            // a. Let indicesArray be MakeMatchIndicesIndexPairArray(S, indices, groupNames, hasGroups).
+            let pair = |range: Option<Range>, context: &mut Context| {
+                range.map_or_else(JsValue::undefined, |range| {
+                    let pair = [range.start.into(), range.end.into()];
+                    Array::create_array_from_list(pair, context).into()
+                })
+            };
+            let pairs: Vec<_> = r.groups().map(|range| pair(range, context)).collect();
+            let indices = Array::create_array_from_list(pairs, context);
+            let groups = Self::groups_object(r, context, pair);
+            indices
+                .create_data_property_or_throw(js_string!("groups"), groups, context)
+                .expect("defining a property of a new array cannot fail");
+
+            // b. Perform ! CreateDataPropertyOrThrow(A, "indices", indicesArray).
+            a.create_data_property_or_throw(js_string!("indices"), indices, context)
+                .expect("defining a property of a new array cannot fail");
         }
 
         // 35. Return A.
-        Ok(Some(a))
+        a
+    }
+
+    /// An object with `value` for each named group, or undefined if there are none
+    fn groups_object(
+        r: &Match,
+        context: &mut Context,
+        value: impl Fn(Option<Range>, &mut Context) -> JsValue,
+    ) -> JsValue {
+        let mut named_groups = r.named_groups().peekable();
+        if named_groups.peek().is_none() {
+            return JsValue::undefined();
+        }
+        let groups = JsObject::with_null_proto();
+        for (name, range) in named_groups {
+            let value = value(range, context);
+            groups
+                .create_data_property_or_throw(js_string!(name), value, context)
+                .expect("defining a property of a new object cannot fail");
+        }
+        groups.into()
+    }
+
+    /// The program of `rx`, if nobody can tell whether its `flags` and `exec` are looked up: it
+    /// has no properties of its own, and those of `RegExp.prototype` are the original ones.
+    fn unmodified_program(rx: &JsObject, context: &mut Context) -> Option<Program> {
+        let program = Self::program_with_builtin_exec(rx, context)?;
+        let intrinsics = context.intrinsics();
+        let prototype = intrinsics.constructors().regexp().prototype();
+        let prototype = prototype.borrow();
+        let getters = intrinsics.objects().regexp_prototype_flag_getters();
+        let is_unmodified = FLAG_GETTERS.iter().zip(getters).all(|(name, getter)| {
+            let property = prototype
+                .properties()
+                .get(&PropertyKey::from(JsString::from(*name)));
+            property.is_some_and(|property| {
+                property
+                    .get()
+                    .is_some_and(|get| JsObject::equals(get, getter))
+            })
+        });
+        is_unmodified.then_some(program)
+    }
+
+    /// The program of `rx`, if calling its `exec` method means calling the original one.
+    fn program_with_builtin_exec(rx: &JsObject, context: &mut Context) -> Option<Program> {
+        let intrinsics = context.intrinsics();
+        let has_initial_shape = {
+            let template = intrinsics.templates().regexp().shape();
+            rx.borrow().properties().shape.to_addr_usize() == template.to_addr_usize()
+        };
+        if !has_initial_shape {
+            return None;
+        }
+        let prototype = intrinsics.constructors().regexp().prototype();
+        let exec = prototype
+            .borrow()
+            .properties()
+            .get(&PropertyKey::from(js_string!("exec")))?;
+        let exec = exec.value()?.as_object()?;
+        if !JsObject::equals(&exec, &intrinsics.objects().regexp_prototype_exec()) {
+            return None;
+        }
+        let rx = rx.clone().downcast::<Self>().ok()?;
+        Some(Program::of(&rx))
     }
 
     /// `RegExp.prototype[ @@match ]( string )`
@@ -1408,6 +1466,19 @@ impl RegExp {
 
         // 3. Let S be ? ToString(string).
         let arg_str = args.get_or_undefined(0).to_string(context)?;
+
+        if let Some(program) = Self::unmodified_program(&rx, context)
+            && program.global
+        {
+            let matches = Self::all_matches(&rx, &program, &arg_str, context)?;
+            if matches.is_empty() {
+                return Ok(JsValue::null());
+            }
+            let matches = matches
+                .iter()
+                .map(|r| JsValue::from(arg_str.get_expect(r.range())));
+            return Ok(Array::create_array_from_list(matches, context).into());
+        }
 
         // 4. Let flags be ? ToString(? Get(rx, "flags")).
         let flags = rx.get(js_string!("flags"), context)?.to_string(context)?;
@@ -1596,12 +1667,6 @@ impl RegExp {
         args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
-        // Helper enum.
-        enum CallableOrString {
-            FunctionalReplace(JsObject),
-            ReplaceValue(JsString),
-        }
-
         // 1. Let rx be the this value.
         // 2. If rx is not an Object, throw a TypeError exception.
         let rx = this.as_object().ok_or_else(|| {
@@ -1628,6 +1693,16 @@ impl RegExp {
             // a. Set replaceValue to ? ToString(replaceValue).
             CallableOrString::ReplaceValue(replace_value.to_string(context)?)
         };
+
+        if let Some(program) = Self::unmodified_program(&rx, context) {
+            let matches = if program.global {
+                Self::all_matches(&rx, &program, &s, context)?
+            } else {
+                let r = Self::builtin_exec_match(&rx, &program, &s, context)?;
+                r.into_iter().collect()
+            };
+            return Self::replace_matches(&matches, &s, &replace_value, context);
+        }
 
         // 7. Let flags be ? ToString(? Get(rx, "flags")).
         let flags = rx.get(js_string!("flags"), context)?.to_string(context)?;
@@ -2100,39 +2175,95 @@ impl RegExp {
         })
     }
 
-    /// Searches `input` for the next match of `matcher` starting at `from`.
-    fn find_from(
-        matcher: &Regex,
+    /// All of the matches of a global regexp, as calling `exec` until it returns null gives.
+    fn all_matches(
+        rx: &JsObject,
+        program: &Program,
         input: &JsString,
-        from: usize,
-        full_unicode: bool,
-    ) -> Option<regress::Match> {
-        match (full_unicode, input.as_str().variant()) {
-            (_, JsStrVariant::Latin1(_)) => {
-                // TODO: Currently regress does not support latin1 encoding.
-                let input = input.to_vec();
-
-                // NOTE: We can use the faster ucs2 variant since there will never be two byte unicode.
-                matcher.find_from_ucs2(&input, from).next()
+        context: &mut Context,
+    ) -> JsResult<Vec<Match>> {
+        // Nothing that is called in between can see that this doesn't update `lastIndex`.
+        let mut matches = Vec::new();
+        let mut index = 0;
+        while index <= input.len() {
+            let Some(r) = program.find(input, index) else {
+                break;
+            };
+            index = r.end();
+            if r.range().is_empty() {
+                index = advance_string_index(input, index as u64, program.full_unicode) as usize;
             }
-            (true, JsStrVariant::Utf16(input)) => matcher.find_from_utf16(input, from).next(),
-            (false, JsStrVariant::Utf16(input)) => matcher.find_from_ucs2(input, from).next(),
+            matches.push(r);
         }
+        rx.set(js_string!("lastIndex"), 0, true, context)?;
+        Ok(matches)
     }
 
-    /// Like `find_from`, but reuses a Latin-1 buffer converted by the caller.
-    fn find_from_prepared(
-        matcher: &Regex,
-        input: &JsString,
-        latin1_buf: Option<&[u16]>,
-        from: usize,
-        full_unicode: bool,
-    ) -> Option<regress::Match> {
-        if let Some(buf) = latin1_buf {
-            // Latin-1 code units are a single byte, so UCS-2 and UTF-16 agree.
-            return matcher.find_from_ucs2(buf, from).next();
+    /// Steps 13 to 17 of `RegExp.prototype [ @@replace ]`, for the matches of an unmodified regexp
+    fn replace_matches(
+        matches: &[Match],
+        s: &JsString,
+        replace_value: &CallableOrString,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        if matches.is_empty() {
+            return Ok(s.clone().into());
         }
-        Self::find_from(matcher, input, from, full_unicode)
+
+        let captures_of = |r: &Match| -> Vec<JsValue> {
+            r.captures
+                .iter()
+                .map(|range| match range {
+                    Some(range) => s.get_expect(range.clone()).into(),
+                    None => JsValue::undefined(),
+                })
+                .collect()
+        };
+        let groups_of = |r: &Match, context: &mut Context| {
+            Self::groups_object(r, context, |range, _| {
+                range.map_or_else(JsValue::undefined, |range| s.get_expect(range).into())
+            })
+        };
+
+        let mut result = StringPieces::new(s.len());
+        let mut next_source_position = 0;
+        for r in matches {
+            let (start, end) = (r.start(), r.end());
+            result.push(s.as_str().get_expect(next_source_position..start));
+            next_source_position = end;
+            match replace_value {
+                CallableOrString::FunctionalReplace(replace_value) => {
+                    let mut args = vec![s.get_expect(start..end).into()];
+                    args.extend(captures_of(r));
+                    args.push(start.into());
+                    args.push(s.clone().into());
+                    let groups = groups_of(r, context);
+                    if !groups.is_undefined() {
+                        args.push(groups);
+                    }
+                    let value = replace_value.call(&JsValue::undefined(), &args, context)?;
+                    result.push(value.to_string(context)?.as_str());
+                }
+                CallableOrString::ReplaceValue(replace_value) => {
+                    if !replace_value.contains(b'$') {
+                        result.push(replace_value.as_str());
+                        continue;
+                    }
+                    let replacement = string::get_substitution(
+                        &s.get_expect(start..end),
+                        s,
+                        start,
+                        &captures_of(r),
+                        &groups_of(r, context),
+                        replace_value,
+                        context,
+                    )?;
+                    result.push(replacement.as_str());
+                }
+            }
+        }
+        result.push(s.as_str().get_expect(next_source_position..s.len()));
+        Ok(result.build().into())
     }
 
     /// Linear `@@split` when the spec loop cannot observe user code.
@@ -2143,21 +2274,14 @@ impl RegExp {
         unicode: bool,
         context: &mut Context,
     ) -> JsResult<JsValue> {
-        let (matcher, full_unicode) = {
-            let data = splitter
-                .downcast_ref::<RegExp>()
-                .expect("checked by can_use_split_fast_path");
-            let full_unicode =
-                data.original_flags.contains(b'u') || data.original_flags.contains(b'v');
-            (data.matcher.clone(), full_unicode)
-        };
-
-        // `regress` has no Latin-1 search. Copy once for every match in this split.
-        // Copying inside each search is quadratic for `"a".repeat(n).split(/a/)`.
-        let latin1_buf = if arg_str.as_str().is_latin1() {
-            Some(arg_str.to_vec())
-        } else {
-            None
+        let splitter = splitter
+            .clone()
+            .downcast::<RegExp>()
+            .expect("checked by can_use_split_fast_path");
+        let program = Program {
+            // Search for the next match, instead of trying each index.
+            sticky: false,
+            ..Program::of(&splitter)
         };
 
         let a = Array::array_create(0, None, context)?;
@@ -2165,9 +2289,7 @@ impl RegExp {
 
         // 16. If size is 0, then
         if size == 0 {
-            if Self::find_from_prepared(&matcher, &arg_str, latin1_buf.as_deref(), 0, full_unicode)
-                .is_some()
-            {
+            if program.find(&arg_str, 0).is_some() {
                 return Ok(a.into());
             }
             a.create_data_property_or_throw(0, arg_str, context)?;
@@ -2179,13 +2301,7 @@ impl RegExp {
         let mut q = 0u64;
 
         while q < size {
-            let Some(match_value) = Self::find_from_prepared(
-                &matcher,
-                &arg_str,
-                latin1_buf.as_deref(),
-                q as usize,
-                full_unicode,
-            ) else {
+            let Some(match_value) = program.find(&arg_str, q as usize) else {
                 break;
             };
 

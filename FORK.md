@@ -23,6 +23,11 @@ Each is on its own branch, ready to propose upstream:
   ([#5671](https://github.com/boa-dev/boa/issues/5671)): close the iterators that a labelled `break`
   leaves, and don't advance an exhausted iterator when destructuring.
 
+- `perf/regexp`: regular expressions that nobody modified skip the steps that can't be observed, and
+  8-bit strings are matched without being copied ([#5587](https://github.com/boa-dev/boa/issues/5587)).
+  This uses unreleased changes of [regress](https://github.com/ridiculousfish/regress), in
+  `utils/regress`: its main branch as of December 2026 and the pull requests below.
+
 Upstream pull requests #5638, #5660, #5661, #5675 and #5684 address the crashes of the first and third in other ways.
 
 ## Pull requests merged from upstream contributors
@@ -72,6 +77,19 @@ Their commits are merged with the original authorship. Thank you!
 | [#5744](https://github.com/boa-dev/boa/pull/5744) | Analyze the scopes of computed class method keys | Abdul Taufeeq |
 | [#5743](https://github.com/boa-dev/boa/pull/5743) | Use the class prototype as the home object of instance fields and private accessors | Abdul Taufeeq |
 | [#5631](https://github.com/boa-dev/boa/pull/5631) | fix the JS controlled lengths | basharkhan7776 |
+
+### In regress
+
+By ridiculousfish and the contributors of regress, on whose main branch the copy is based, and:
+
+| Pull request | Change | Author |
+| --- | --- | --- |
+| [#224](https://github.com/ridiculousfish/regress/pull/224) | Skip an alternative whose first byte cannot match | Fela |
+| [#226](https://github.com/ridiculousfish/regress/pull/226) | Add Latin-1 input: find_from_latin1 and match_at_latin1 | jasonwilliams |
+| [#229](https://github.com/ridiculousfish/regress/pull/229) | Reuse the backtracking stack across lookarounds and allocate it lazily | Cong-Cong Pan |
+| [#230](https://github.com/ridiculousfish/regress/pull/230) | Add Regex::is_match without building a Match | Cong-Cong Pan |
+| [#232](https://github.com/ridiculousfish/regress/pull/232) | Map capture group names by group index in lookbehinds | İzzet Emre Demir |
+| [#235](https://github.com/ridiculousfish/regress/pull/235) | Track nested alternatives with a stack, and pack the Unicode tables | ridiculousfish |
 
 ## Reviewed but not merged
 

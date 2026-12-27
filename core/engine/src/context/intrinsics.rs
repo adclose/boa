@@ -1117,6 +1117,9 @@ pub struct IntrinsicObjects {
     /// [`%RegExp.prototype.exec%`](https://tc39.es/ecma262/#sec-regexp.prototype.exec)
     regexp_prototype_exec: JsFunction,
 
+    /// The getters of `%RegExp.prototype%` that `flags` depends on, and itself
+    regexp_prototype_flag_getters: [JsFunction; 9],
+
     /// Cached iterator prototypes.
     iterator_prototypes: IteratorPrototypes,
 
@@ -1190,6 +1193,9 @@ impl IntrinsicObjects {
             array_prototype_values: JsFunction::empty_intrinsic_function(false),
             array_prototype_to_string: JsFunction::empty_intrinsic_function(false),
             regexp_prototype_exec: JsFunction::empty_intrinsic_function(false),
+            regexp_prototype_flag_getters: std::array::from_fn(|_| {
+                JsFunction::empty_intrinsic_function(false)
+            }),
             iterator_prototypes: IteratorPrototypes::default(),
             generator: JsObject::with_null_proto(),
             async_generator: JsObject::with_null_proto(),
@@ -1249,6 +1255,12 @@ impl IntrinsicObjects {
     #[must_use]
     pub fn regexp_prototype_exec(&self) -> JsFunction {
         self.regexp_prototype_exec.clone()
+    }
+
+    /// Gets the getters of `%RegExp.prototype%` that `flags` depends on, and itself.
+    #[inline]
+    pub(crate) const fn regexp_prototype_flag_getters(&self) -> &[JsFunction; 9] {
+        &self.regexp_prototype_flag_getters
     }
 
     /// Gets the cached iterator prototypes.
@@ -1437,6 +1449,7 @@ pub(crate) struct ObjectTemplates {
     boolean: ObjectTemplate,
 
     regexp: ObjectTemplate,
+    regexp_match: ObjectTemplate,
     regexp_without_proto: ObjectTemplate,
 
     unmapped_arguments: ObjectTemplate,
@@ -1492,6 +1505,12 @@ impl ObjectTemplates {
 
         let mut regexp = regexp_without_proto.clone();
         regexp.set_prototype(constructors.regexp().prototype());
+
+        let mut regexp_match = array.clone();
+        regexp_match
+            .property(js_string!("index").into(), Attribute::all())
+            .property(js_string!("input").into(), Attribute::all())
+            .property(js_string!("groups").into(), Attribute::all());
 
         let name_property_key: PropertyKey = js_string!("name").into();
         let mut function = ObjectTemplate::new(root_shape);
@@ -1611,6 +1630,7 @@ impl ObjectTemplates {
             bigint,
             boolean,
             regexp,
+            regexp_match,
             regexp_without_proto,
             unmapped_arguments,
             mapped_arguments,
@@ -1711,6 +1731,16 @@ impl ObjectTemplates {
     /// 1. `"lastIndex"`: (`WRITABLE` , `PERMANENT`,`NON_ENUMERABLE`)
     pub(crate) const fn regexp(&self) -> &ObjectTemplate {
         &self.regexp
+    }
+
+    /// Cached template of the arrays that `RegExp.prototype.exec` returns.
+    ///
+    /// Transitions:
+    ///
+    /// 1. those of the array template
+    /// 2. `"index"`, `"input"` and `"groups"`: (`WRITABLE`, `CONFIGURABLE`, `ENUMERABLE`)
+    pub(crate) const fn regexp_match(&self) -> &ObjectTemplate {
+        &self.regexp_match
     }
 
     /// Cached regexp object template without `__proto__` template.
