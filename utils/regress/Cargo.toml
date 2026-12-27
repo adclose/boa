@@ -1,0 +1,27 @@
+[package]
+name = "regress"
+description = "A regular expression engine targeting EcmaScript syntax (copy with unreleased changes, see FORK.md)"
+version = "0.12.0"
+authors = ["ridiculousfish <corydoras@ridiculousfish.com>"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ridiculousfish/regress"
+readme = "README.md"
+edition = "2024"
+publish = false
+
+[features]
+default = ["backend-pikevm", "std"]
+std = ["memchr/std"]
+alloc = ["dep:hashbrown", "memchr/alloc"]
+backend-pikevm = []
+index-positions = []
+prohibit-unsafe = []
+utf16 = []
+pattern = []
+
+[dependencies]
+hashbrown = { version = ">=0.16, <0.18", optional = true }
+memchr = { version = "2.4.0", default-features = false }
+
+# This isn't our code.
+[lints]
