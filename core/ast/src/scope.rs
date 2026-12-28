@@ -222,7 +222,7 @@ impl Scope {
 
     /// Marks all bindings in this scope as escaping.
     pub fn escape_all_bindings(&self) {
-        for binding in self.inner.bindings.borrow_mut().list.iter_mut() {
+        for binding in &mut self.inner.bindings.borrow_mut().list {
             binding.flags.insert(BindingFlags::ESCAPES);
         }
     }
@@ -295,7 +295,7 @@ impl Scope {
     pub(crate) fn reorder_binding_indices(&self) {
         let mut bindings = self.inner.bindings.borrow_mut();
         let mut index = 0;
-        for binding in bindings.list.iter_mut() {
+        for binding in &mut bindings.list {
             if !binding.escapes() {
                 binding.index = 0;
                 continue;

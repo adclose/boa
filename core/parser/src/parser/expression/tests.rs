@@ -1313,6 +1313,7 @@ fn contextual_keywords_as_arrow_function_parameters() {
         "f(of => { return of; }, async => 1)",
         "[1].map(of => of)",
         "x = of => of",
+        "x = async",
     ] {
         Parser::new(Source::from_bytes(source))
             .parse_script(&Scope::new_global(), &mut Interner::default())

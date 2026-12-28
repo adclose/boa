@@ -138,10 +138,12 @@ where
                         .map(Expression::from);
                 }
 
-                let peek_1 = cursor.peek(1, interner).or_abrupt()?.kind().clone();
-                if !cursor
-                    .peek_is_line_terminator(skip_n, interner)
-                    .or_abrupt()?
+                // `async` can also be a variable at the end of the script.
+                let peek_1 = cursor.peek(1, interner)?.map(|token| token.kind().clone());
+                if let Some(peek_1) = peek_1
+                    && !cursor
+                        .peek_is_line_terminator(skip_n, interner)
+                        .or_abrupt()?
                     && (matches!(peek_1, TokenKind::Punctuator(Punctuator::OpenParen))
                         || (matches!(
                             peek_1,

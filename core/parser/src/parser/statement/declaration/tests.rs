@@ -1178,6 +1178,8 @@ fn export_default_async_arrow_forms_valid() {
     check_valid_module("export default async x=>{\nawait foo();\n};");
     check_valid_module("export default async ()=>await foo();");
     check_valid_module("export default (async (x)=>x);");
+    // This is a variable.
+    check_valid_module("export default async");
     check_valid_module("export default (async ()=>1);");
     check_valid_module("export default async /* comment */ (x)=>x;");
     check_valid_module("export default\nasync (x)=>x;");
@@ -1203,7 +1205,6 @@ fn export_default_async_arrow_forms_valid() {
 /// Malformed `export default` async / arrow forms must still fail.
 #[test]
 fn export_default_async_arrow_forms_invalid() {
-    check_invalid_module("export default async");
     check_invalid_module("export default async (");
     check_invalid_module("export default async =>");
     check_invalid_module("export default async (x)");
