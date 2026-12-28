@@ -43,6 +43,8 @@ pub mod shape;
 pub(crate) use builtins::*;
 
 pub use datatypes::JsData;
+pub use internal_methods::InternalObjectMethods;
+pub use internal_methods::host::{HostProperties, HostProperty};
 pub use jsobject::*;
 pub use weak::WeakJsObject;
 
