@@ -100,7 +100,10 @@ where
             }
             // ArrowFunction[?In, ?Yield, ?Await] -> ArrowParameters[?Yield, ?Await] -> BindingIdentifier[?Yield, ?Await]
             TokenKind::IdentifierName(_)
-            | TokenKind::Keyword((Keyword::Yield | Keyword::Await | Keyword::Using, _)) => {
+            | TokenKind::Keyword((
+                Keyword::Yield | Keyword::Await | Keyword::Using | Keyword::Of,
+                _,
+            )) => {
                 cursor.set_goal(InputElement::Div);
 
                 // Because we already peeked the identifier token, there may be a line terminator before the identifier token.
@@ -125,6 +128,15 @@ where
                 } else {
                     1
                 };
+
+                // `async => 1` has a parameter called `async`.
+                if let Some(token) = cursor.peek_no_skip_line_term(skip_n, interner)?
+                    && token.kind() == &TokenKind::Punctuator(Punctuator::Arrow)
+                {
+                    return ArrowFunction::new(self.allow_in, self.allow_yield, self.allow_await)
+                        .parse(cursor, interner)
+                        .map(Expression::from);
+                }
 
                 let peek_1 = cursor.peek(1, interner).or_abrupt()?.kind().clone();
                 if !cursor

@@ -109,11 +109,15 @@ where
             TokenKind::Punctuator(Punctuator::OpenBlock) => {
                 let names = NamedExports.parse(cursor, interner)?;
 
-                let next = cursor.peek(0, interner).or_abrupt()?;
+                // This can be the end of the module.
+                let next = cursor.peek(0, interner)?;
 
                 if matches!(
-                    next.kind(),
-                    TokenKind::IdentifierName((Sym::FROM, ContainsEscapeSequence(false)))
+                    next.map(Token::kind),
+                    Some(TokenKind::IdentifierName((
+                        Sym::FROM,
+                        ContainsEscapeSequence(false)
+                    )))
                 ) {
                     let specifier =
                         FromClause::new("export declaration").parse(cursor, interner)?;

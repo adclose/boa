@@ -1485,3 +1485,16 @@ fn binding_patterns_allow_trailing_commas_and_elisions() {
             .unwrap_or_else(|error| panic!("{source}: {error}"));
     }
 }
+
+/// A list of exports doesn't need a semicolon at the end of the module.
+#[test]
+fn export_list_at_the_end() {
+    for source in ["let a; export { a }", "let a; export { a as b }\n"] {
+        Parser::new(Source::from_bytes(source))
+            .parse_module(
+                &boa_ast::scope::Scope::new_global(),
+                &mut Interner::default(),
+            )
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+    }
+}

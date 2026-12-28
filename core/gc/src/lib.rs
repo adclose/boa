@@ -62,6 +62,8 @@ struct GcConfig {
     threshold: usize,
     /// The percentage of used space at which the garbage collector will trigger a collection.
     used_space_percentage: usize,
+    /// How many calls of [`without_collecting`] are running
+    paused: usize,
 }
 
 // Setting the defaults to an arbitrary value currently.
@@ -73,6 +75,7 @@ impl Default for GcConfig {
             // Start at 1MB, the nursary size for V8 is ~1-8MB and SM can be up to 16MB
             threshold: 1_048_576,
             used_space_percentage: 70,
+            paused: 0,
         }
     }
 }
@@ -81,6 +84,8 @@ impl Default for GcConfig {
 struct GcRuntimeData {
     collections: usize,
     bytes_allocated: usize,
+    /// What the last collection left
+    bytes_kept: usize,
 }
 
 #[derive(Debug)]
@@ -201,17 +206,18 @@ impl Allocator {
     }
 
     fn manage_state(gc: &mut BoaGc) {
-        if gc.runtime.bytes_allocated > gc.config.threshold {
+        if gc.runtime.bytes_allocated > gc.config.threshold && gc.config.paused == 0 {
             Collector::collect(gc);
+            Self::adjust_threshold(gc);
+        }
+    }
 
-            // Post collection check
-            // If the allocated bytes are still above the threshold, increase the threshold.
-            if gc.runtime.bytes_allocated
-                > gc.config.threshold / 100 * gc.config.used_space_percentage
-            {
-                gc.config.threshold =
-                    gc.runtime.bytes_allocated / gc.config.used_space_percentage * 100;
-            }
+    /// If most of the space up to the threshold is used, increase the threshold.
+    fn adjust_threshold(gc: &mut BoaGc) {
+        if gc.runtime.bytes_allocated > gc.config.threshold / 100 * gc.config.used_space_percentage
+        {
+            gc.config.threshold =
+                gc.runtime.bytes_allocated / gc.config.used_space_percentage * 100;
         }
     }
 }
@@ -315,6 +321,8 @@ impl Collector {
             gc.stats.total_bytes_freed += (bytes_before - gc.runtime.bytes_allocated) as u64;
             gc.stats.objects_swept += (objects_before - gc.strongs.len() - gc.weaks.len()) as u64;
         }
+
+        gc.runtime.bytes_kept = gc.runtime.bytes_allocated;
 
         // Weak maps have to be cleared after the sweep, since the process dereferences GcBoxes.
         timed!(
@@ -610,6 +618,38 @@ pub fn force_collect() {
             Collector::collect(&mut gc);
         }
     });
+}
+
+/// Runs a function without collecting garbage, unless it is forced.
+///
+/// This is for work that creates many objects which are almost all kept, such as setting up
+/// global objects. Looking for garbage among them takes much longer than creating them. Afterwards,
+/// the next collection happens once as much has been allocated as if there had just been one.
+/// If the heap has doubled since the last collection, there is one before the function runs, so
+/// that calling this again and again doesn't let the garbage grow.
+pub fn without_collecting<R>(function: impl FnOnce() -> R) -> R {
+    struct Pause;
+    impl Drop for Pause {
+        fn drop(&mut self) {
+            BOA_GC.with(|current| {
+                let mut gc = current.borrow_mut();
+                gc.config.paused -= 1;
+                if gc.config.paused == 0 {
+                    Allocator::adjust_threshold(&mut gc);
+                }
+            });
+        }
+    }
+
+    BOA_GC.with(|current| {
+        let mut gc = current.borrow_mut();
+        if gc.config.paused == 0 && gc.runtime.bytes_allocated / 2 > gc.runtime.bytes_kept {
+            Collector::collect(&mut gc);
+        }
+        gc.config.paused += 1;
+    });
+    let _pause = Pause;
+    function()
 }
 
 #[cfg(test)]

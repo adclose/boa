@@ -63,4 +63,32 @@ mod miri {
             Harness::assert_empty_gc();
         });
     }
+
+    #[test]
+    fn collections_can_wait() {
+        use crate::without_collecting;
+
+        run_test(|| {
+            let allocate = || (0..100_000).map(|i| Gc::new([i; 8])).collect::<Vec<_>>();
+            let kept = without_collecting(|| {
+                let kept = without_collecting(allocate);
+                Harness::assert_collections(0);
+                drop(allocate());
+                kept
+            });
+            Harness::assert_collections(0);
+            // There is room for more before the next collection
+            drop(Gc::new(0));
+            Harness::assert_collections(0);
+
+            // Half of it is garbage, which goes at the start
+            without_collecting(|| Harness::assert_collections(1));
+            Harness::assert_exact_bytes_allocated(size_of::<GcBox<[i32; 8]>>() * kept.len());
+            // This hasn't doubled
+            without_collecting(|| Harness::assert_collections(1));
+            drop(kept);
+            force_collect();
+            Harness::assert_empty_gc();
+        });
+    }
 }

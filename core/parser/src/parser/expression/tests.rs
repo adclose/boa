@@ -1304,3 +1304,18 @@ fn check_binary_operator_grouping() {
     assert_eq!(group("a == b != c === d"), "(((a == b) != c) === d)");
     assert_eq!(group("a & b || c | d && e"), "((a & b) || ((c | d) && e))");
 }
+
+#[test]
+fn contextual_keywords_as_arrow_function_parameters() {
+    for source in [
+        "of => of",
+        "async => async",
+        "f(of => { return of; }, async => 1)",
+        "[1].map(of => of)",
+        "x = of => of",
+    ] {
+        Parser::new(Source::from_bytes(source))
+            .parse_script(&Scope::new_global(), &mut Interner::default())
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+    }
+}
