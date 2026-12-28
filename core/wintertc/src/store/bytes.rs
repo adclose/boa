@@ -39,6 +39,8 @@ mod tag {
     pub(super) const PRIMITIVE: u8 = 20;
     /// An object that has been written before
     pub(super) const REFERENCE: u8 = 21;
+    /// An array that also has properties, which follow like those of an object
+    pub(super) const ARRAY_WITH_FIELDS: u8 = 22;
 }
 
 const ARRAY_KINDS: &[(u8, TypedArrayKind)] = &[
@@ -142,15 +144,20 @@ impl Writer {
         Ok(())
     }
 
+    fn fields(&mut self, fields: &[(StringStore, JsValueStore)]) -> JsResult<()> {
+        self.number(fields.len() as u64);
+        for (key, value) in fields {
+            self.string(key);
+            self.value(value)?;
+        }
+        Ok(())
+    }
+
     fn object(&mut self, inner: &ValueStoreInner) -> JsResult<()> {
         match inner {
             ValueStoreInner::Object(fields) => {
                 self.bytes.push(tag::OBJECT);
-                self.number(fields.len() as u64);
-                for (key, value) in fields {
-                    self.string(key);
-                    self.value(value)?;
-                }
+                self.fields(fields)?;
             }
             ValueStoreInner::Map(entries) => {
                 self.bytes.push(tag::MAP);
@@ -167,14 +174,21 @@ impl Writer {
                     self.value(value)?;
                 }
             }
-            ValueStoreInner::Array(items) => {
-                self.bytes.push(tag::ARRAY);
+            ValueStoreInner::Array { items, fields } => {
+                self.bytes.push(if fields.is_empty() {
+                    tag::ARRAY
+                } else {
+                    tag::ARRAY_WITH_FIELDS
+                });
                 self.number(items.len() as u64);
                 for item in items {
                     match item {
                         Some(item) => self.value(item)?,
                         None => self.bytes.push(tag::HOLE),
                     }
+                }
+                if !fields.is_empty() {
+                    self.fields(fields)?;
                 }
             }
             ValueStoreInner::Date(time) => {
@@ -353,16 +367,18 @@ impl<'a> Reader<'a> {
         Some(JsValueStore::new(inner))
     }
 
+    fn fields(&mut self) -> Option<Vec<(StringStore, JsValueStore)>> {
+        let mut fields = Vec::new();
+        for _ in 0..self.count()? {
+            let tag = self.byte()?;
+            fields.push((self.string(tag)?, self.value()?));
+        }
+        Some(fields)
+    }
+
     fn object(&mut self, tag: u8) -> Option<ValueStoreInner> {
         Some(match tag {
-            tag::OBJECT => {
-                let mut fields = Vec::new();
-                for _ in 0..self.count()? {
-                    let tag = self.byte()?;
-                    fields.push((self.string(tag)?, self.value()?));
-                }
-                ValueStoreInner::Object(fields)
-            }
+            tag::OBJECT => ValueStoreInner::Object(self.fields()?),
             tag::MAP => {
                 let mut entries = Vec::new();
                 for _ in 0..self.count()? {
@@ -377,13 +393,18 @@ impl<'a> Reader<'a> {
                 }
                 ValueStoreInner::Set(values)
             }
-            tag::ARRAY => {
+            tag::ARRAY | tag::ARRAY_WITH_FIELDS => {
                 let mut items = Vec::new();
                 for _ in 0..self.count()? {
                     let is_hole = self.skip_hole();
                     items.push(if is_hole { None } else { Some(self.value()?) });
                 }
-                ValueStoreInner::Array(items)
+                let fields = if tag == tag::ARRAY {
+                    Vec::new()
+                } else {
+                    self.fields()?
+                };
+                ValueStoreInner::Array { items, fields }
             }
             tag::DATE => ValueStoreInner::Date(f64::from_le_bytes(self.array()?)),
             tag::ERROR => {

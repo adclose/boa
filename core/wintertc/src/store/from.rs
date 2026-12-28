@@ -72,7 +72,31 @@ fn try_from_array_clone(
         }
     }
 
-    dolly.replace(ValueStoreInner::Array(inner));
+    let object = JsObject::from(array.clone());
+    let keys = object.own_property_keys(context)?;
+    let mut fields = Vec::new();
+    // This includes the items, and the length, which can't be enumerated.
+    for key in keys {
+        let is_enumerable = object
+            .borrow()
+            .properties()
+            .get(&key)
+            .is_some_and(|property| property.enumerable());
+        let PropertyKey::String(name) = &key else {
+            continue;
+        };
+        if !is_enumerable {
+            continue;
+        }
+        let name = StringStore::from(name.clone());
+        let value = object.get(key, context)?;
+        fields.push((name, try_from_js_value(&value, seen, context)?));
+    }
+
+    dolly.replace(ValueStoreInner::Array {
+        items: inner,
+        fields,
+    });
     Ok(dolly)
 }
 

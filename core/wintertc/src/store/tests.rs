@@ -86,9 +86,12 @@ fn replace_is_visible_to_existing_clones() {
     let store = JsValueStore::empty();
     let alias = store.clone();
 
-    store.replace(ValueStoreInner::Array(vec![Some(alias.clone())]));
+    store.replace(ValueStoreInner::Array {
+        items: vec![Some(alias.clone())],
+        fields: Vec::new(),
+    });
 
-    assert!(matches!(alias.0.get(), Some(ValueStoreInner::Array(_))));
+    assert!(matches!(alias.0.get(), Some(ValueStoreInner::Array { .. })));
 }
 
 #[test]
@@ -165,6 +168,19 @@ fn values_survive_as_bytes() {
     check_clones(
         "const it = { list: [] }; it.self = it; it.list.push(it.list, it); it",
         "(it) => it.self === it && it.list[0] === it.list && it.list[1] === it",
+    );
+}
+
+#[test]
+fn arrays_keep_other_properties() {
+    check_clones(
+        "const it = [1, , ,]; it.name = [2]; it[-1] = it; Object.defineProperty(it, 'hidden', { value: 1 }); it",
+        "(it) => it.length === 3 && !(2 in it) && it.name[0] === 2 && it[-1] === it && !('hidden' in it)",
+    );
+    // Whatever prototypes have, the properties are those of the object.
+    check_clones(
+        "Object.defineProperty(Object.prototype, 'a', { set() { throw 1; }, get() { return 0; } }); ({ __proto__: null, a: 1 })",
+        "(it) => Object.hasOwn(it, 'a') && it.a === 1",
     );
 }
 

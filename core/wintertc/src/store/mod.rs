@@ -89,7 +89,11 @@ enum ValueStoreInner {
     Set(Vec<JsValueStore>),
 
     /// An `Array` object in JavaScript.
-    Array(Vec<Option<JsValueStore>>),
+    Array {
+        items: Vec<Option<JsValueStore>>,
+        /// The properties that aren't items.
+        fields: Vec<(StringStore, JsValueStore)>,
+    },
 
     /// A `Date` object in JavaScript. Although this can be marshaled, it uses
     /// the system's datetime library to be reconstructed and may diverge.

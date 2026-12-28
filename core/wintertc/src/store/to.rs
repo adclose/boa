@@ -40,7 +40,7 @@ fn try_fields_into_js_object(
     for (k, v) in fields {
         let k = k.to_js_string();
         let value = try_value_into_js(v, seen, context)?;
-        dolly.set(k, value, true, context)?;
+        dolly.create_data_property_or_throw(k, value, context)?;
     }
     Ok(JsValue::from(dolly))
 }
@@ -48,6 +48,7 @@ fn try_fields_into_js_object(
 fn try_items_into_js_array(
     store: &JsValueStore,
     items: &[Option<JsValueStore>],
+    fields: &[(StringStore, JsValueStore)],
     seen: &mut ReverseSeenMap,
     context: &mut Context,
 ) -> JsResult<JsValue> {
@@ -60,7 +61,15 @@ fn try_items_into_js_array(
         .filter_map(|(k, v)| v.as_ref().map(|v| (k, v)))
     {
         let value = try_value_into_js(v, seen, context)?;
-        dolly.set(k, value, true, context)?;
+        dolly.create_data_property_or_throw(k, value, context)?;
+    }
+    // Holes at the end aren't items.
+    if items.last().is_some_and(Option::is_none) {
+        dolly.set(js_string!("length"), items.len(), true, context)?;
+    }
+    for (name, value) in fields {
+        let value = try_value_into_js(value, seen, context)?;
+        dolly.create_data_property_or_throw(name.to_js_string(), value, context)?;
     }
     Ok(JsValue::from(dolly))
 }
@@ -260,8 +269,8 @@ pub(super) fn try_value_into_js(
         ValueStoreInner::Set(values) => {
             context.recurse(|context| try_into_js_set(store, values, seen, context))
         }
-        ValueStoreInner::Array(items) => {
-            context.recurse(|context| try_items_into_js_array(store, items, seen, context))
+        ValueStoreInner::Array { items, fields } => {
+            context.recurse(|context| try_items_into_js_array(store, items, fields, seen, context))
         }
         ValueStoreInner::Date(msec) => try_into_js_date(store, *msec, seen, context),
         ValueStoreInner::Error {
