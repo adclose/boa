@@ -20,7 +20,7 @@ use icu_calendar::cal::{
 use icu_datetime::{
     DateTimeFormatterPreferences,
     fieldsets::builder::{DateFields, ZoneStyle},
-    options::{Length, SubsecondDigits as IcuSubsecondDigits, TimePrecision},
+    options::{Alignment, Length, SubsecondDigits as IcuSubsecondDigits, TimePrecision, YearStyle},
     preferences::{CalendarAlgorithm, HourCycle as IcuHourCycle},
     scaffold::CldrCalendar,
 };
@@ -335,6 +335,22 @@ impl FormatOptions {
             (Some(_h), None, None, None) => Some(TimePrecision::Hour),
             (None, None, None, None) => None,
         }
+    }
+
+    /// Years have all their digits unless a script asks for two, if they are not spelled out.
+    pub(super) fn to_year_style(&self) -> Option<YearStyle> {
+        match self.year {
+            Some(Year::Numeric) => Some(YearStyle::Full),
+            _ => None,
+        }
+    }
+
+    /// Fields can only be padded together.
+    pub(super) fn to_alignment(&self) -> Option<Alignment> {
+        let is_padded = matches!(self.hour, Some(Hour::TwoDigit))
+            || matches!(self.month, Some(Month::TwoDigit))
+            || matches!(self.day, Some(Day::TwoDigit));
+        is_padded.then_some(Alignment::Column)
     }
 
     /// Convert the current `FormatOptions` to a [`ZoneStyle`].

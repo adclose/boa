@@ -73,9 +73,10 @@ pub(crate) enum FormatTimeZone {
 }
 
 impl FormatTimeZone {
-    pub(crate) fn to_time_zone_info(&self) -> TimeZoneInfo<Base> {
+    /// `offset` is that of an identifier at the time that is formatted.
+    pub(crate) fn to_time_zone_info(&self, offset: Option<UtcOffset>) -> TimeZoneInfo<Base> {
         match self {
-            Self::Identifier((tz, _)) => tz.without_offset(),
+            Self::Identifier((tz, _)) => tz.with_offset(offset),
             Self::UtcOffset(utc_offset) => TimeZone::UNKNOWN.with_offset(Some(*utc_offset)),
         }
     }
@@ -639,14 +640,25 @@ pub(crate) fn create_date_time_format(
 
     // { [[Key]]: "hour12", [[Property]]: "hour12", [[Type]]: boolean }
     let hour_12 = get_option::<bool>(&options, js_string!("hour12"), context)?;
+    // The hour cycle that a script asks for has priority over that of the locale.
+    let mut wanted_hour_cycle = None;
 
     // { [[Key]]: "hc", [[Property]]: "hourCycle", [[Values]]: « "h11", "h12", "h23", "h24" » }
     preferences.hour_cycle =
         match get_option::<options::HourCycle>(&options, js_string!("hourCycle"), context)? {
             // Handle steps 3.a-c here
             // c. If hour12 is not undefined, set options.[[hc]] to null.
-            _ if hour_12.is_some() => None,
-            Some(hc) => Some(IcuHourCycle::try_from(hc)?),
+            _ if hour_12.is_some() => {
+                wanted_hour_cycle = match hour_12 {
+                    Some(true) => Some(IcuHourCycle::H12),
+                    _ => Some(IcuHourCycle::H23),
+                };
+                None
+            }
+            Some(hc) => {
+                wanted_hour_cycle = Some(IcuHourCycle::try_from(hc)?);
+                wanted_hour_cycle
+            }
             _ => None,
         };
 
@@ -712,9 +724,8 @@ pub(crate) fn create_date_time_format(
 
     // 16. If timeZone is undefined, then
     let time_zone = if time_zone.is_undefined() {
-        // TODO (nekevss): Resolve system time zone
         // a. Set timeZone to SystemTimeZoneIdentifier().
-        JsString::from("Etc/UTC")
+        system_time_zone_identifier(context)
     // 17. Else,
     } else {
         // a. Set timeZone to ? ToString(timeZone).
@@ -872,16 +883,21 @@ pub(crate) fn create_date_time_format(
     // 33. If bestFormat has a field [[hour]], then
     // a. Set dateTimeFormat.[[HourCycle]] to hc.
     // 34. Return dateTimeFormat.
+    let mut formatter_preferences = DateTimeFormatterPreferences::from(&resolved_locale);
+    if wanted_hour_cycle.is_some() {
+        formatter_preferences.hour_cycle = wanted_hour_cycle;
+        intl_options.preferences.hour_cycle = wanted_hour_cycle;
+    }
     let formatter = DateTimeFormatter::try_new_with_buffer_provider(
         context.intl_provider().erased_provider(),
-        resolved_locale.clone().into(),
+        formatter_preferences,
         fieldset,
     )
     .map_err(|e| js_error!(RangeError: "failed to load formatter: {}", e))?;
 
     let range_formatter = DateRangeFormatter::try_new_with_buffer_provider(
         context.intl_provider().erased_provider(),
-        resolved_locale.clone().into(),
+        formatter_preferences,
         fieldset,
     )
     .map_err(|e| js_error!(RangeError: "failed to load formatter: {}", e))?;
@@ -901,6 +917,18 @@ pub(crate) fn create_date_time_format(
         bound_format: None,
         resolved_options: None,
     })
+}
+
+/// The time zone that is used if a script doesn't ask for one
+fn system_time_zone_identifier(context: &mut Context) -> JsString {
+    #[cfg(feature = "system-time-zone")]
+    if let Ok(id) = iana_time_zone::get_timezone()
+        && context.timezone_provider().get(id.as_bytes()).is_ok()
+    {
+        return JsString::from(id);
+    }
+    let _ = context;
+    JsString::from("UTC")
 }
 
 /// [`FormatDateTime ( dateTimeFormat, x )`][spec]
@@ -1118,7 +1146,8 @@ fn to_local_time(
     //    The calculations should use best available information about the specified calendar.
     let fields = ToLocalTime::from_local_epoch_nanoseconds(tz);
     let dt = fields.to_formattable_datetime()?;
-    let tz_info = dtf.time_zone.to_time_zone_info();
+    let offset = UtcOffset::try_from_seconds(time_zone_offset_seconds).ok();
+    let tz_info = dtf.time_zone.to_time_zone_info(offset);
     let tz_info_at_time = tz_info.at_date_time(dt);
     Ok(ZonedDateTime {
         date: dt.date,
@@ -1166,6 +1195,8 @@ fn best_fit_date_time_format(format_options: &FormatOptions) -> JsResult<Composi
     builder.date_fields = format_options.to_date_fields();
     builder.time_precision = format_options.to_time_fields();
     builder.zone_style = format_options.to_zone_style();
+    builder.year_style = format_options.to_year_style();
+    builder.alignment = format_options.to_alignment();
     builder
         .build_composite()
         .map_err(|e| JsNativeError::range().with_message(e.to_string()).into())

@@ -185,14 +185,17 @@ impl BuiltInConstructor for Segmenter {
                 &context.intl_provider().erased_provider(),
             )
             .map(|s| NativeSegmenter::Grapheme(Box::new(s))),
-            Granularity::Word => WordSegmenter::try_new_auto_with_buffer_provider(
-                &context.intl_provider().erased_provider(),
-                {
-                    let mut options = WordBreakOptions::default();
-                    options.content_locale = Some(&locale.id);
-                    options
-                },
-            )
+            Granularity::Word => {
+                let provider = context.intl_provider().erased_provider();
+                let mut options = WordBreakOptions::default();
+                options.content_locale = Some(&locale.id);
+                // The data for languages without spaces between words can be missing.
+                WordSegmenter::try_new_auto_with_buffer_provider(&provider, options).or_else(|_| {
+                    WordSegmenter::try_new_for_non_complex_scripts_with_buffer_provider(
+                        &provider, options,
+                    )
+                })
+            }
             .map(|s| NativeSegmenter::Word(Box::new(s))),
             Granularity::Sentence => SentenceSegmenter::try_new_with_buffer_provider(
                 &context.intl_provider().erased_provider(),

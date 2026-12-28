@@ -1,7 +1,7 @@
 use std::{cell::OnceCell, fmt::Debug};
 
 use icu_casemap::CaseMapper;
-use icu_locale::{LocaleCanonicalizer, LocaleExpander};
+use icu_locale::{Locale, LocaleCanonicalizer, LocaleExpander};
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use icu_provider::prelude::*;
 use serde::Deserialize;
@@ -40,6 +40,7 @@ pub(crate) struct IntlProvider {
     locale_expander: OnceCell<LocaleExpander>,
     string_normalizers: OnceCell<StringNormalizers>,
     case_mapper: OnceCell<CaseMapper>,
+    default_locale: Option<Locale>,
 }
 
 impl<M> DataProvider<M> for IntlProvider
@@ -92,6 +93,7 @@ impl IntlProvider {
             string_normalizers: OnceCell::new(),
             case_mapper: OnceCell::new(),
             inner_provider: Box::new(provider),
+            default_locale: None,
         }
     }
 
@@ -106,6 +108,20 @@ impl IntlProvider {
             expander,
         )?;
         Ok(self.locale_canonicalizer.get_or_init(|| lc))
+    }
+
+    /// Sets the locale to use when a script doesn't ask for one, instead of that of the system.
+    pub(crate) fn set_default_locale(&mut self, locale: Locale) {
+        self.default_locale = Some(locale);
+    }
+
+    /// Gets the locale to use when a script doesn't ask for one.
+    pub(crate) fn default_locale(&self) -> Result<Locale, IcuError> {
+        let canonicalizer = self.locale_canonicalizer()?;
+        Ok(match &self.default_locale {
+            Some(locale) => locale.clone(),
+            None => crate::builtins::intl::locale::default_locale(canonicalizer),
+        })
     }
 
     /// Gets the [`LocaleExpander`] tool.

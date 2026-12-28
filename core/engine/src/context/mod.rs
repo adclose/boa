@@ -1065,6 +1065,18 @@ impl Context {
         &self.intl_provider
     }
 
+    /// Sets the locale that `Intl` uses when a script doesn't ask for one, for example `en-US`.
+    /// By default, this is the locale of the system.
+    ///
+    /// Returns `false` if `locale` isn't a valid language tag.
+    #[cfg(feature = "intl")]
+    pub fn set_default_locale(&mut self, locale: &str) -> bool {
+        let locale = locale.parse::<icu_locale::Locale>();
+        locale
+            .map(|locale| self.intl_provider.set_default_locale(locale))
+            .is_ok()
+    }
+
     /// Get the Time Zone Provider
     #[cfg(feature = "temporal")]
     pub(crate) fn timezone_provider(&self) -> &dyn TimeZoneProvider {
