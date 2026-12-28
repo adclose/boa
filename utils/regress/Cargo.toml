@@ -17,7 +17,6 @@ backend-pikevm = []
 index-positions = []
 prohibit-unsafe = []
 utf16 = []
-pattern = []
 
 [dependencies]
 hashbrown = { version = ">=0.16, <0.18", optional = true }
