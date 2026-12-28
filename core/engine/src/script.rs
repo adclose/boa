@@ -16,7 +16,7 @@ use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_parser::{Parser, Source, source::ReadChar};
 
 use crate::{
-    Context, HostDefined, JsResult, JsString, JsValue, Module, SpannedSourceText,
+    Context, HostDefined, JsNativeError, JsResult, JsString, JsValue, Module, SpannedSourceText,
     bytecompiler::{ByteCompiler, global_declaration_instantiation_context},
     environments::EnvironmentStack,
     js_string,
@@ -167,6 +167,41 @@ impl Script {
         *self.inner.phase.borrow_mut() = ScriptPhase::Codeblock(cb.clone());
 
         Ok(cb)
+    }
+
+    /// Returns a script with the same compiled code that runs in `realm`.
+    ///
+    /// This saves parsing and compiling code again that runs in many realms. The realm can belong
+    /// to another [`Context`] in the same thread, if this script has been compiled with
+    /// [`Script::codeblock`] in its own before.
+    ///
+    /// The realm of this script must not have had any global lexical declarations when it was
+    /// parsed, because the code could refer to these.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the script can't be compiled, or if it has global declarations. Code
+    /// can avoid these with a function that is called right away.
+    pub fn with_realm(&self, realm: Realm, context: &mut Context) -> JsResult<Self> {
+        let code = self.codeblock(context)?;
+        let has_declarations = !(code.global_lexs.is_empty()
+            && code.global_fns.is_empty()
+            && code.global_vars.is_empty());
+        if has_declarations {
+            return Err(JsNativeError::typ()
+                .with_message("a script with global declarations can't run in another realm")
+                .into());
+        }
+        Ok(Self {
+            inner: Gc::new(Inner {
+                realm,
+                phase: GcRefCell::new(ScriptPhase::Codeblock(code)),
+                source_text: self.get_source(),
+                loaded_modules: GcRefCell::default(),
+                host_defined: HostDefined::default(),
+                path: self.inner.path.clone(),
+            }),
+        })
     }
 
     /// Evaluates this script and returns its result.
