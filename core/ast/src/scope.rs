@@ -896,7 +896,7 @@ mod tests {
     #[test]
     fn scopes_find_all_of_their_bindings() {
         let outer = Scope::new_global();
-        let _ = outer.create_mutable_binding(JsString::from("outside"), true);
+        let _outside = outer.create_mutable_binding(JsString::from("outside"), true);
         let scope = Scope::new(outer, true);
         let name = |index: u32| JsString::from(format!("name{index}"));
         for index in 0..100 {
