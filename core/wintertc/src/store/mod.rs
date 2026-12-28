@@ -9,6 +9,7 @@ use boa_engine::{Context, JsError, JsResult, JsString, JsValue, JsVariant, js_er
 use rustc_hash::FxHashSet;
 use std::sync::{Arc, OnceLock};
 
+mod bytes;
 mod from;
 mod to;
 
@@ -95,14 +96,15 @@ enum ValueStoreInner {
     Date(f64),
 
     /// Allowed error types (see the structured clone algorithm page).
-    #[expect(unused)]
     Error {
         kind: ErrorKind,
-        name: StringStore,
-        message: StringStore,
-        stack: StringStore,
-        cause: StringStore,
+        /// `None` if the error has no message of its own.
+        message: Option<StringStore>,
+        cause: Option<JsValueStore>,
     },
+
+    /// A `Boolean`, `Number`, `String` or `BigInt` object, with its primitive value.
+    Primitive(JsValueStore),
 
     /// Regular expression. We store the expression and its flags. Everything else
     /// is reset. These are extracted as `String`, so we don't need to use the
@@ -116,7 +118,6 @@ enum ValueStoreInner {
     SharedArrayBuffer(SharedArrayBuffer),
 
     /// Dataview.
-    #[expect(unused)]
     DataView {
         buffer: JsValueStore,
         byte_length: u64,
@@ -127,6 +128,9 @@ enum ValueStoreInner {
     TypedArray {
         kind: TypedArrayKind,
         buffer: JsValueStore,
+        byte_offset: u64,
+        /// The number of elements.
+        length: u64,
     },
 }
 
@@ -137,7 +141,7 @@ enum ValueStoreInner {
 /// This follows the rules of the [structured clone algorithm][sca], but does not
 /// require a [`Context`] to copy/move, and can be [`Send`] between threads.
 ///
-/// It is not serializable as it allows recursive values.
+/// With [`to_bytes`][Self::to_bytes], it can be kept for longer than the process runs.
 ///
 /// To transform a [`JsValue`] into a [`JsValueStore`], the application MUST
 /// pass in the context of the initial value. To transform it back to a

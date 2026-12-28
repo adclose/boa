@@ -35,3 +35,4 @@ all-features = true
 default = []
 url = ["dep:url"]
 fetch = []
+float16 = ["boa_engine/float16"]

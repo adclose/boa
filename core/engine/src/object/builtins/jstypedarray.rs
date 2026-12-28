@@ -1309,6 +1309,25 @@ JsTypedArrayType!(
     f64
 );
 
+/// Create a typed array for a part of a buffer.
+///
+/// `byte_offset` is where it starts, and `length` is the number of its elements.
+///
+/// # Errors
+/// If the part isn't in the buffer, or isn't aligned to the size of the elements.
+pub fn js_typed_array_view_from_kind(
+    kind: TypedArrayKind,
+    inner: JsArrayBuffer,
+    byte_offset: u64,
+    length: u64,
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let constructor =
+        kind.standard_constructor()(context.intrinsics().constructors()).constructor();
+    let arguments = [inner.into(), byte_offset.into(), length.into()];
+    Ok(constructor.construct(&arguments, None, context)?.into())
+}
+
 /// Create a [`JsTypedArray`] from a [`TypedArrayKind`] and a backing [`JsArrayBuffer`].
 #[inline]
 pub fn js_typed_array_from_kind(

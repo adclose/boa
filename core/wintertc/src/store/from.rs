@@ -2,13 +2,15 @@
 
 use crate::store::{JsValueStore, StringStore, ValueStoreInner, unsupported_type};
 use boa_engine::builtins::array_buffer::AlignedVec;
-use boa_engine::builtins::error::Error;
+use boa_engine::builtins::error::{Error, ErrorKind};
 use boa_engine::object::builtins::{
     JsArray, JsArrayBuffer, JsDataView, JsDate, JsMap, JsRegExp, JsSet, JsSharedArrayBuffer,
     JsTypedArray,
 };
 use boa_engine::property::PropertyKey;
-use boa_engine::{Context, JsError, JsObject, JsResult, JsString, JsValue, JsVariant, js_error};
+use boa_engine::{
+    Context, JsBigInt, JsError, JsObject, JsResult, JsString, JsValue, JsVariant, js_string,
+};
 use rustc_hash::FxHashMap;
 
 /// A Map of seen objects when walking through the value. We use the address
@@ -104,11 +106,94 @@ fn clone_typed_array(
     context: &mut Context,
 ) -> JsResult<JsValueStore> {
     let kind = buffer.kind().ok_or_else(unsupported_type)?;
+    let byte_offset = buffer.byte_offset(context)? as u64;
+    let length = buffer.length(context)? as u64;
     let buffer = buffer.buffer(context)?;
     let buffer = try_from_js_value(&buffer, seen, context)?;
-    let dolly = JsValueStore::new(ValueStoreInner::TypedArray { kind, buffer });
+    let dolly = JsValueStore::new(ValueStoreInner::TypedArray {
+        kind,
+        buffer,
+        byte_offset,
+        length,
+    });
     seen.insert(original, dolly.clone());
     Ok(dolly)
+}
+
+fn clone_data_view(
+    original: &JsObject,
+    view: &JsDataView,
+    seen: &mut SeenMap,
+    context: &mut Context,
+) -> JsResult<JsValueStore> {
+    let byte_offset = view.byte_offset(context)?;
+    let byte_length = view.byte_length(context)?;
+    let buffer = view.buffer(context)?;
+    let buffer = try_from_js_value(&buffer, seen, context)?;
+    let stored = JsValueStore::new(ValueStoreInner::DataView {
+        buffer,
+        byte_length,
+        byte_offset,
+    });
+    seen.insert(original, stored.clone());
+    Ok(stored)
+}
+
+/// The prototype chain decides what kind of error the clone is, and most properties are left out.
+fn clone_error(
+    original: &JsObject,
+    seen: &mut SeenMap,
+    context: &mut Context,
+) -> JsResult<JsValueStore> {
+    let stored = JsValueStore::empty();
+    seen.insert(original, stored.clone());
+
+    let name = original.get(js_string!("name"), context)?;
+    let name = if name.is_undefined() {
+        String::new()
+    } else {
+        name.to_string(context)?.to_std_string_escaped()
+    };
+    let kind = match name.as_str() {
+        "EvalError" => ErrorKind::Eval,
+        "RangeError" => ErrorKind::Range,
+        "ReferenceError" => ErrorKind::Reference,
+        "SyntaxError" => ErrorKind::Syntax,
+        "TypeError" => ErrorKind::Type,
+        "URIError" => ErrorKind::Uri,
+        _ => ErrorKind::Error,
+    };
+    // Getters aren't called.
+    let own = |name: JsString| {
+        let object = original.borrow();
+        let property = object.properties().get(&name.into());
+        property.and_then(|property| property.value().cloned())
+    };
+    let message = own(js_string!("message"));
+    let message = message.map(|message| message.to_string(context));
+    let cause = own(js_string!("cause"));
+    let cause = cause.map(|cause| try_from_js_value(&cause, seen, context));
+    stored.replace(ValueStoreInner::Error {
+        kind,
+        message: message.transpose()?.map(Into::into),
+        cause: cause.transpose()?,
+    });
+    Ok(stored)
+}
+
+/// The value of a `Boolean`, `Number`, `String` or `BigInt` object
+fn primitive_value(object: &JsObject) -> Option<JsValue> {
+    if let Some(value) = object.downcast_ref::<bool>() {
+        return Some(JsValue::from(*value));
+    }
+    if let Some(value) = object.downcast_ref::<f64>() {
+        return Some(JsValue::from(*value));
+    }
+    if let Some(value) = object.downcast_ref::<JsString>() {
+        return Some(JsValue::from(value.clone()));
+    }
+    let value = object.downcast_ref::<JsBigInt>()?;
+    Some(JsValue::from(value.clone()))
 }
 
 fn clone_date(
@@ -209,12 +294,17 @@ fn try_from_js_object_clone(
         return clone_typed_array(object, typed_array, seen, context);
     } else if let Ok(ref date) = JsDate::from_object(object.clone()) {
         return clone_date(object, date, seen, context);
-    } else if let Ok(_error) = object.clone().downcast::<Error>() {
-        return Err(js_error!(TypeError: "Errors are not supported yet."));
+    } else if object.is::<Error>() {
+        return clone_error(object, seen, context);
     } else if let Ok(ref regexp) = JsRegExp::from_object(object.clone()) {
         return clone_regexp(object, regexp, seen, context);
-    } else if let Ok(_dataview) = JsDataView::from_object(object.clone()) {
-        return Err(js_error!(TypeError: "Data views are not supported yet."));
+    } else if let Ok(ref view) = JsDataView::from_object(object.clone()) {
+        return clone_data_view(object, view, seen, context);
+    } else if let Some(value) = primitive_value(object) {
+        let value = try_from_js_value(&value, seen, context)?;
+        let stored = JsValueStore::new(ValueStoreInner::Primitive(value));
+        seen.insert(object, stored.clone());
+        return Ok(stored);
     } else if object.is_callable() {
         // Functions are invalid.
         return Err(unsupported_type());

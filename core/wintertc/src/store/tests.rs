@@ -118,3 +118,89 @@ fn deeply_nested_values_reach_the_recursion_limit() {
         );
     }
 }
+
+/// Runs `script`, whose result is what `check` is called with after it has been cloned, once
+/// directly and once by way of bytes.
+fn check_clones(script: &str, check: &str) {
+    let context = &mut Context::default();
+    let value = context.eval(Source::from_bytes(script)).unwrap();
+    let check = context.eval(Source::from_bytes(check)).unwrap();
+    let store = JsValueStore::try_from_js(&value, context, Vec::new()).unwrap();
+    let bytes = store.to_bytes().unwrap();
+    let from_bytes = JsValueStore::from_bytes(&bytes).unwrap();
+    for store in [store, from_bytes] {
+        let clone = store.try_into_js(context).unwrap();
+        let result = check
+            .as_callable()
+            .unwrap()
+            .call(&JsValue::undefined(), &[clone], context)
+            .unwrap();
+        assert_eq!(result.as_boolean(), Some(true), "for `{script}`");
+    }
+    // Damaged data doesn't do any harm.
+    for len in 0..bytes.len() {
+        assert!(JsValueStore::from_bytes(&bytes[..len]).is_none());
+    }
+    for index in 0..bytes.len() {
+        for byte in [0, 9, 12, 21, 0x7f, 0xff] {
+            let mut bytes = bytes.clone();
+            bytes[index] = byte;
+            if let Some(store) = JsValueStore::from_bytes(&bytes) {
+                drop(store.try_into_js(context));
+            }
+        }
+    }
+}
+
+#[test]
+fn values_survive_as_bytes() {
+    check_clones(
+        "({ a: [1, , -0, 1.5, -7, 2 ** 40], b: 'text', c: 'ä€\\ud800', d: null, e: undefined, f: true,
+            g: -(2n ** 70n), h: new Date(5), i: /a+/gi, j: new Map([[{}, 'x']]), k: new Set([1, 'y']), l: NaN })",
+        "(it) => it.a.length === 6 && !(1 in it.a) && Object.is(it.a[2], -0) && it.a[3] === 1.5 && it.a[4] === -7
+            && it.a[5] === 2 ** 40 && it.b === 'text' && it.c === 'ä€\\ud800' && it.d === null && 'e' in it
+            && it.e === undefined && it.f === true && it.g === -(2n ** 70n) && it.h.getTime() === 5
+            && String(it.i) === '/a+/gi' && [...it.j.values()][0] === 'x' && it.k.has('y') && it.l !== it.l",
+    );
+    check_clones(
+        "const it = { list: [] }; it.self = it; it.list.push(it.list, it); it",
+        "(it) => it.self === it && it.list[0] === it.list && it.list[1] === it",
+    );
+}
+
+#[test]
+fn views_keep_their_range() {
+    check_clones(
+        "const buffer = new Uint8Array([0, 1, 2, 3, 4, 5, 6]).buffer;
+        [new Uint8Array(buffer, 2, 3), new Uint16Array(buffer, 2, 1), new DataView(buffer, 1, 4), buffer]",
+        "([bytes, words, view, buffer]) => String(bytes) === '2,3,4' && words.length === 1 && words.byteOffset === 2
+            && view.byteLength === 4 && view.getUint8(0) === 1
+            && [bytes, words, view].every((it) => it.buffer === buffer)",
+    );
+}
+
+#[test]
+fn errors_and_primitive_objects_are_cloned() {
+    check_clones(
+        "class Own extends RangeError {}; const error = new Own('one', { cause: [new TypeError()] });
+        error.extra = 1; [error, new Number(3), new String('s'), new Boolean(false), Object(5n)]",
+        "([error, number, string, boolean, big]) => error instanceof RangeError && error.constructor === RangeError
+            && error.message === 'one' && error.cause[0] instanceof TypeError
+            && !Object.hasOwn(error.cause[0], 'message') && !('extra' in error) && !Object.keys(error).length
+            && typeof number === 'object' && number + 1 === 4 && string.length === 1
+            && boolean instanceof Boolean && boolean.valueOf() === false && big.valueOf() === 5n",
+    );
+}
+
+#[test]
+fn views_and_primitive_objects_cannot_refer_to_themselves() {
+    // `[tag, …, reference to 0]`
+    for bytes in [
+        &[19, 1, 0, 0, 21, 0][..],
+        &[18, 0, 0, 21, 0],
+        &[20, 21, 0],
+        &[20, 9, 0],
+    ] {
+        assert!(JsValueStore::from_bytes(bytes).is_none());
+    }
+}
